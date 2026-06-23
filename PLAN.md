@@ -1,0 +1,453 @@
+# Temperature-Controlled Atomberg Fan — Project Plan
+
+Automatically control an **Atomberg Aris** ceiling fan's speed from **room temperature**,
+using an **M5StickC Plus 1.1** and an **external I²C temperature/humidity sensor (SHT3x)**.
+
+**No Arduino framework.** Control is **non-invasive**: we *emulate the IR remote* — we do **not**
+touch AC mains wiring or open the fan.
+
+---
+
+## 0. TL;DR — Decision Summary
+
+| Question | Answer |
+|---|---|
+| **Control method** | **IR (NEC, 38 kHz)** — emulate the handheld remote. Built-in IR LED (GPIO9) is for **bench/near-field validation**; a ceiling fan's receiver is metres up, so production likely needs an **external driven IR LED** (§4/§5) unless a range test passes. |
+| **Why IR (not Wi-Fi)** | User's Aris supports both; IR is simpler, fully local, and the chosen primary path. Wi-Fi is **optional telemetry only**. |
+| **Language / framework** | **Rust on ESP-IDF (`std`)** — `esp-idf-hal` + `esp-idf-svc`. Honors the "Rust-first" preference *and* is practical because it rides the mature ESP-IDF C SDK for RMT(IR)/I²C/Wi-Fi. |
+| **Fallback ladder** | Rust(std) → **PlatformIO `framework=espidf`** → **native ESP-IDF (C)**. Never Arduino. |
+| **Sensor** | **SHT31/SHT30** (**3.3 V-safe**) over Grove I²C (GPIO32 SDA / GPIO33 SCL), on a short cable away from the device to avoid self-heating. Power from 3V3, not the Grove 5 V rail. |
+| **Connectivity** | Standalone by default. **If** Wi-Fi creds are provisioned → enable NTP + telemetry (MQTT/Home Assistant, optional on-device web chart). Network failure must **never** affect fan control. |
+| **Safety-critical core** | Sensor→filter→hysteresis state machine→IR is a self-contained, host-unit-tested loop. Independent of, and unblocked by, networking. |
+
+---
+
+## 1. Atomberg Control Method Analysis
+
+**Goal:** the safest, least-invasive method — emulate the remote rather than switch mains.
+
+| Method | Used by Atomberg? | Notes |
+|---|---|---|
+| **IR (infrared)** | **Yes — primary for the standard BLDC remote.** Renesa, Efficio, **Aris** verified to use **NEC protocol @ 38 kHz**. | Discrete buttons: Power, Speed 1–5 (absolute), Boost/Turbo, Timer, Sleep. Reverse-engineered command sets exist publicly (verify against *your* unit). |
+| **Wi-Fi / app** | **Yes — on "smart" models** (Aris is dual IR + Wi-Fi). | Official **Atomberg IoT Developer Portal** (`developer.atomberg-iot.com`) issues `api_key` + `refresh_token`; cloud control plus a **local LAN state push over UDP port 5625**. More moving parts, cloud dependency. |
+| **BLE** | Not a documented primary control channel. | May appear only for provisioning on some smart models. Not relied upon. |
+| **RF (433/2.4 GHz)** | **No evidence** Atomberg fans use RF remotes. | Some other-brand BLDC fans do; Atomberg's standard remote is IR. |
+
+**Conclusion:** For the Aris, **IR is the right primary channel** (local, simple, no cloud). Wi-Fi is
+the *only* realistic alternative control path and is kept as a **documented fallback** (§14), not the
+primary. There is no RF/BLE primary to design around.
+
+> ⚠️ **Range/aim caveat (important):** A ceiling fan's IR receiver sits on the motor housing, several
+> metres up. The M5StickC's **built-in IR LED is low-power and directional**. Expect to either (a)
+> mount the StickC with clean line-of-sight to the fan, or (b) add an **external high-power IR LED +
+> transistor driver** (see §5). Treat reliable IR reach as a project risk to validate early.
+
+---
+
+## 2. Implementation Option Comparison
+
+All three run on the ESP32-PICO-D4 (Xtensa LX6) inside the M5StickC Plus 1.1. None of the
+**non-Arduino** options gives a turnkey M5 board package, so the LCD (ST7789) and PMU (AXP192) need
+manual bring-up in every case — but our **safety-critical path only needs RMT(IR) + I²C(sensor) +
+GPIO(buttons)**, which is fully supported everywhere.
+
+| Criterion | **Rust — `std`/esp-idf-hal** *(chosen)* | Rust — `no_std`/esp-hal+Embassy | PlatformIO (`framework=espidf`) | Native ESP-IDF (C) |
+|---|---|---|---|---|
+| **M5StickC Plus 1.1** | Runs on ESP32; LCD/PMU via `mipidsi`/`axp192` crates (manual) | Same, more manual | Runs; M5's libs are Arduino-only so not reusable here | Runs; M5 ships some IDF samples |
+| **SHT3x sensor** | `shtcx`/`sht3x` + embedded-hal — mature | same crates | Sensirion C driver — mature | Sensirion C driver — mature |
+| **IR via RMT (NEC)** | `esp-idf-hal::rmt` w/ 38 kHz carrier — works | `esp-hal::rmt` — works | IDF RMT — works | **Official Espressif NEC RMT example** — most mature |
+| **Wi-Fi (optional)** | `esp-idf-svc`: Wi-Fi, SNTP, MQTT, HTTP, OTA — mature | `esp-wifi` + `embassy-net` + `rust-mqtt` — improving, more effort | `esp_wifi`/`esp-mqtt` — mature | `esp_wifi`/`esp-mqtt` — most mature |
+| **BLE/RF (future)** | BLE via `esp32-nimble` (not esp-idf-svc); RF needs extra HW | `trouble` BLE — emerging; RF extra HW | NimBLE — mature; RF extra HW | NimBLE — mature; RF extra HW |
+| **Library maturity** | High (rides ESP-IDF) | Medium | Very high | Highest (Espressif-authored) |
+| **Build/debug** | `espup`+`cargo`+`espflash`; `probe-rs`/GDB; `log` | same toolchain | VSCode-integrated, easy lib mgmt | `idf.py` + menuconfig + GDB |
+| **Host unit tests** | **Excellent** — pure control core tested with `cargo test` on dev machine | Excellent | Possible (Unity) but awkward | Possible (Unity/CMock), heavier |
+| **Maintainability** | **High** — type safety + testable core; pin crate versions (Xtensa toolchain moves) | High but most churn | Good; PIO layer can lag IDF | Very high; C footguns |
+| **Complexity** | Medium | **Highest** | Low–Medium | Medium–High |
+
+### Decision (per preference order: Rust > PlatformIO > ESP-IDF)
+**Choose Rust, `std` flavor (`esp-idf-hal` + `esp-idf-svc`).** It satisfies the Rust-first
+preference while remaining practical: Wi-Fi, RMT(IR), I²C, NVS, OTA, MQTT are all available and
+mature *because* they wrap ESP-IDF. Crucially, Rust lets us isolate the control logic into a
+**platform-independent `control-core` crate that is unit-tested on the host** — the biggest
+correctness/maintainability win for a system that physically actuates a fan.
+
+- **`no_std`/esp-hal+Embassy** is documented as a *variant* for a strictly-offline, minimal-footprint
+  build, but is **not** chosen because optional Wi-Fi telemetry is materially more work there.
+- **Fallbacks** if the Xtensa Rust toolchain proves too unstable for the user: **PlatformIO with
+  `framework = espidf`** (friendlier build/lib management, still no Arduino), then **native ESP-IDF**
+  (ground truth, Espressif-supported). The `control-core` logic and the NEC code table port
+  unchanged.
+
+---
+
+## 3. Recommended Hardware List (available in India)
+
+User already owns the M5StickC Plus 1.1, so that's a flash target, not a purchase.
+
+| # | Item | Purpose | Approx ₹ | Where (India) |
+|---|---|---|---|---|
+| 1 | **M5StickC Plus 1.1** *(owned)* | MCU + built-in IR LED (G9) + LCD + buttons + buzzer | — | Robu, Robocraze, SilverlineEdge |
+| 2 | **SHT31 (or SHT30) I²C module**, Grove or HW-611/breakout — **must be 3.3 V-safe** (no 5 V-referenced pull-ups) | Room temp + humidity (±0.3 °C) | ₹250–₹700 | Robu, Robocraze, Quartz, Evelta |
+| 3 | **Grove–HY2.0 4-pin cable** (or DuPont jumpers) | Connect sensor to Grove port; lets sensor sit away from device | ₹40–₹120 | Robu, Robocraze |
+| 4 | **External IR booster** *(expect to need this for ceiling reach)*: 5 mm 940 nm IR LED + NPN (2N2222/BC547, low-side) + **1 kΩ base** & ~33–100 Ω LED series resistor on G26 (or a logic-level MOSFET, e.g. 2N7002/AO3400, for higher LED current) | Stronger, aimable IR than the onboard LED | ₹30–₹80 | any local electronics shop / Robu |
+| 5 | **IR receiver for capture/verify** *(bench only)*: TSOP1738 / VS1838B (38 kHz) | Capture & confirm the Aris NEC codes (StickC has **no** IR receiver) | ₹20–₹60 | Robu, Robocraze |
+| 6 | Small enclosure / mount + USB-C 5 V supply (always-on) | Permanent install near the fan with line-of-sight | ₹100–₹400 | local / Amazon.in |
+
+> SHT40 / M5Stack ENV-IV Hat is *not* reliably stocked in India — SHT31 modules are the pragmatic
+> equivalent. DS18B20 waterproof probe (₹64–₹299) is a fine **alternative** sensor (1-Wire) if a
+> rugged remote probe is preferred over I²C.
+
+---
+
+## 4. Wiring
+
+```
+M5StickC Plus 1.1                         Notes
+─────────────────                         ─────
+GPIO9  ── (internal IR LED)               Onboard IR TX via RMT — no wiring. NOTE: G9 is in the
+                                          ESP32 flash-pin range (6–11); it works ONLY because M5
+                                          wired it on the PICO-D4. Keep flash mode = DIO. Don't
+                                          generalize to other ESP32 boards; use G26 IR if G9
+                                          causes boot/flash trouble.
+GPIO32 ── SDA ─┐                          Grove pinout: red=5V, black=GND, yellow=G32, white=G33
+GPIO33 ── SCL ─┤  SHT31 module            ⚠ Power the sensor from 3V3, NOT the Grove 5 V red wire.
+3V3 ───── VIN ─┤                          ESP32 GPIOs are NOT 5 V-tolerant. I²C addr 0x44/0x45.
+GND ───── GND ─┘                          Pull-ups (4.7 kΩ) MUST go to 3.3 V, never 5 V. Reject any
+                                          module whose SDA/SCL are pulled up to a 5 V VIN.
+GPIO37 ── Button A (front)                Manual override / mode (input-only pin)
+GPIO39 ── Button B (side)                 Cycle manual speed (input-only pin)
+
+Optional external IR booster (low-side NPN; IR LED on the high side):
+  5V ── 33–100Ω ── [IR LED] ── NPN collector ;  NPN emitter ── GND
+  GPIO26 ── 1kΩ ── NPN base   (optional 100kΩ base→GND pulldown)
+  (or drive the LED with a logic-level MOSFET for higher current)
+```
+
+> **Before powering the sensor, confirm the Grove rail (5 V) and how your module references its I²C
+> pull-ups** — a module that pulls SDA/SCL to 5 V can damage the ESP32. When in doubt, power from 3V3
+> and add your own 3.3 V pull-ups. Place the SHT31 on the cable a few cm from the StickC body — the
+> AXP192/ESP32 self-heat and will bias an on-body reading high (see §9 Calibration).
+
+---
+
+## 5. Firmware Architecture
+
+Two crates in a Cargo workspace. The control logic is **hardware-free and host-testable**; only the
+firmware crate touches ESP-IDF.
+
+```
+esp-atomberg-ac/
+├─ Cargo.toml                 # workspace
+├─ control-core/              # no_std-friendly, NO esp deps  → cargo test on host
+│  ├─ src/lib.rs
+│  ├─ src/model.rs            # Mode, FanSpeed, Config, Reading, Command, Telemetry
+│  ├─ src/filter.rs           # EMA / median smoothing of temperature
+│  ├─ src/control.rs          # hysteresis + dwell + speed mapping state machine
+│  └─ src/failsafe.rs         # sensor-loss / safe-state policy
+├─ firmware/                  # bin crate, esp-idf-hal + esp-idf-svc (std)
+│  ├─ src/main.rs             # task wiring, peripheral init, watchdog
+│  ├─ src/ir.rs               # NEC encoder + RMT TX driver  (Aris code table)
+│  ├─ src/sensor.rs           # SHT3x driver wrapper
+│  ├─ src/ui.rs               # LCD status + LED + buzzer
+│  ├─ src/input.rs            # button debounce → events
+│  ├─ src/config.rs           # NVS load/save (thresholds, offset, mode)
+│  └─ src/net.rs              # OPTIONAL: Wi-Fi, SNTP, MQTT/HTTP telemetry
+├─ codes/aris.toml            # captured NEC codes for THIS Aris unit (documented, versioned)
+├─ cfg.toml                   # Wi-Fi/MQTT secrets — **git-ignored**, never committed
+└─ .gitignore                 # ignores cfg.toml, /target, *.bin
+```
+
+### Tasks (FreeRTOS threads via `std::thread`; set priority/stack with esp-idf-hal `ThreadSpawnConfiguration` before spawn — the Priority column is otherwise conceptual)
+| Task | Priority | Period | Responsibility |
+|---|---|---|---|
+| **ControlTask** | high | 1–5 s tick | read sensor → filter → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
+| **InputTask** | med | event | debounce buttons → Mode/Override/Speed events into control |
+| **UiTask** | low | ~5 Hz | render temp, speed, mode, Wi-Fi/error state on LCD + status LED |
+| **NetTask** *(opt)* | low | as needed | **only if Wi-Fi provisioned**: connect, SNTP, publish telemetry (MQTT/Home Assistant) + optional web chart. Failures logged, **never** block control |
+
+### Cross-cutting
+- **Open-loop IR** ⇒ track an *assumed* fan state; **periodically re-assert** (e.g., every 3–5 min)
+  to self-heal missed frames or human remote use — **but only for idempotent absolute commands**
+  (speed 1–5). **Never periodically re-assert a *toggle*** (see IR actuator semantics, §8):
+  re-sending a power-toggle would flip the fan to the wrong state.
+- **Config & state** persisted in **NVS** (thresholds, hysteresis, dwell, calibration offset, mode).
+  Compiled-in defaults; editable via button+LCD menu and, if networked, a web form. **Debounce NVS
+  writes** — do *not* persist every automatic speed change (flash wear); persist config/manual-mode
+  changes and occasional snapshots only.
+- **Secrets** (`cfg.toml`/NVS provisioning) are git-ignored; never commit Wi-Fi/MQTT credentials.
+
+---
+
+## 6. Temperature → Speed Logic + Hysteresis
+
+Inputs are smoothed (EMA, α≈0.2, ~1–5 s sampling) before any decision. Mapping is an explicit,
+testable **band table** (defaults; all NVS-configurable). Aris exposes absolute speeds 1–5 + Boost.
+
+| Smoothed temp (°C) | Target speed |
+|---|---|
+| < 24.0 | **OFF** |
+| 24.0 – 25.9 | 1 |
+| 26.0 – 27.9 | 2 |
+| 28.0 – 29.9 | 3 |
+| 30.0 – 31.9 | 4 |
+| ≥ 32.0 | 5 (Boost if `boost_enabled` and ≥ 34) |
+
+> **OFF is a valid target only if a discrete OFF code is captured** (see IR actuator semantics, §8).
+> If the Aris "power" button is a *toggle*, don't map a band to OFF — use the lowest speed (1) as the
+> floor and reach OFF only via an explicit, state-tracked manual action.
+
+**Anti-oscillation (three independent guards):**
+1. **Hysteresis / deadband:** apply ±`H` (default 0.6 °C) around each boundary — only step *up* when
+   temp exceeds the upper edge + H, step *down* when below the lower edge − H.
+2. **Minimum dwell:** no speed change within `min_dwell` (default 90 s) of the last change — protects
+   the motor and avoids IR command storms.
+3. **Smoothing:** EMA removes sensor jitter and transient drafts.
+
+*Alternative model (documented, not default):* proportional — `speed = clamp(round((T − Tset)/step) +
+base)` around a single setpoint `Tset`. The band table is the default because it is trivially
+unit-testable and easy to reason about.
+
+---
+
+## 7. Manual Override
+
+- **Button B:** cycle manual speed `OFF→1→2→3→4→5→OFF`. Entering manual **pauses auto** and sends the
+  IR command immediately.
+- **Button A:** toggle **Auto ↔ Manual**; long-press = **all-off**.
+- **Auto-revert:** manual override expires after `override_timeout` (default 2 h) and returns to Auto
+  — so a forgotten override doesn't defeat the thermostat.
+- LCD always shows current **Mode** (AUTO/MANUAL/SAFE/OFF), target speed, and live temp.
+- Human use of the physical remote can desync assumed state; the periodic **re-assert** (§5)
+  reconciles it in Auto.
+
+---
+
+## 8. Fail-Safe Behavior
+
+| Condition | Response |
+|---|---|
+| **Sensor read error / NaN / out-of-range / stale** (N consecutive, default 5) | Enter **SAFE**: hold last-good speed, flag on LCD + blink LED + buzzer chirp. |
+| Persistent sensor loss > `safe_grace` (default 10 min) | Drop to `safe_speed` — **default a fixed low speed (S1)**, not OFF, so a hot room isn't left un-cooled. OFF allowed only if a discrete OFF code is verified. Configurable. |
+| **Firmware hang** | **Task Watchdog** (fed only by ControlTask) reboots. |
+| **Brown-out / power loss** | ESP32 brown-out detector. On restart, restore *config + mode* from NVS but **do not send any IR until a fresh valid sensor reading computes a target** (avoids re-asserting a stale/surprising speed at boot). |
+| **Wi-Fi/MQTT failure** | Logged only. Control path is fully isolated — **fan control continues unaffected**. |
+| **IR uncertainty** (open-loop) | Rate-limit; re-assert only idempotent absolute speeds; never spam frames; never auto-resend a toggle. |
+
+**IR actuator semantics (decide at capture time — record in `codes/aris.toml`):**
+- Is "power" a **discrete OFF/ON pair** or a single **toggle**? Toggles aren't idempotent — never
+  periodically re-assert them, and gate them on trusted assumed state.
+- Are speed buttons **absolute** (1–5), and do they **wake the fan from OFF**? The whole open-loop
+  re-assert strategy depends on absolute, idempotent speed commands.
+- Until verified, treat OFF as unavailable and keep S1 as the floor.
+
+Fail-safe defaults err toward **benign comfort** (a running fan is not hazardous): prefer "hold last
+good, then a fixed low speed" over OFF and over running indefinitely on stale data. All configurable.
+
+---
+
+## 9. Calibration
+
+1. **Sensor offset:** compare SHT31 against a reference thermometer in steady air; store
+   `temp_offset` in NVS. Re-check after final mounting (enclosure + airflow change the reading).
+2. **Self-heating:** keep the sensor on its cable a few cm from the StickC; verify no upward drift
+   after 30 min of continuous operation.
+3. **IR codes:** **capture the Aris frames** for power/speed1–5/boost/timer/sleep with a
+   TSOP1738/VS1838B (the StickC has no IR RX). Save the **raw 32-bit frames** to `codes/aris.toml`
+   and record the actuator-semantics answers (toggle vs discrete OFF; absolute speed; wake-from-off).
+   A TSOP *demodulates* the carrier, so it verifies mark/space timing **but not the carrier
+   frequency** — use a scope/photodiode/logic analyzer to confirm ~38 kHz.
+4. **IR reach:** measure effective range/angle from the install spot; decide onboard LED vs external
+   booster (expect to need the booster for a ceiling fan).
+5. **Sensor mode:** use SHT3x **single-shot** measurements with the **heater disabled** at a modest
+   rate; use 100 kHz I²C if the cable is long/noisy.
+6. **Tune** hysteresis `H`, `min_dwell`, EMA α, and the band table to your room over a day.
+
+---
+
+## 10. Step-by-Step Build Plan (concise)
+
+1. **Toolchain:** install `espup` → `espup install`; `cargo install ldproxy espflash cargo-generate`;
+   `source ~/export-esp.sh`.
+2. **Scaffold:** `cargo generate esp-rs/esp-idf-template` (chip `esp32`); add the `control-core`
+   crate; set MCU in `.cargo/config.toml`.
+3. **Blink/log:** flash a hello-world (`espflash`) to confirm board + toolchain.
+4. **Sensor:** bring up I²C + SHT31; print temperature; add EMA filter.
+5. **IR capture:** with TSOP receiver (bench), capture Aris NEC codes; record in `codes/aris.toml`.
+6. **IR TX:** implement NEC encoder on RMT (GPIO9, 38 kHz); verify each speed physically toggles the
+   fan. Add external IR booster if reach is weak.
+7. **Control core:** implement `control::step()` (band table + hysteresis + dwell) and **write host
+   unit tests** (`cargo test -p control-core`).
+8. **Integrate:** wire ControlTask + InputTask + UiTask; NVS config; watchdog; fail-safe.
+9. **Override/UI:** buttons, LCD status, mode revert.
+10. **Optional Wi-Fi:** if `cfg.toml` present → NetTask: Wi-Fi + SNTP + MQTT telemetry (and/or web
+    chart). Confirm pulling the network does **not** disturb control.
+11. **Calibrate** (§9) and **soak-test** (§12).
+12. **Document** findings (codes, ranges, offsets) per AGENTS.md.
+
+---
+
+## 11. Pseudocode / Skeleton
+
+### `control-core` (host-testable, no hardware)
+```rust
+pub enum FanSpeed { Off, S1, S2, S3, S4, S5, Boost }
+pub enum Mode { Auto, Manual, Safe }
+
+pub struct Config {
+    pub bands: [(f32, FanSpeed); N], // ascending temp → speed
+    pub hysteresis_c: f32,           // default 0.6
+    pub min_dwell_s: u32,            // default 90
+    pub ema_alpha: f32,              // default 0.2
+    pub override_timeout_s: u32,     // default 7200
+    pub safe_speed: FanSpeed,        // default S1 (NOT Off unless a discrete OFF is verified)
+    pub temp_offset_c: f32,          // calibration
+}
+
+pub struct Controller { mode: Mode, current: FanSpeed, ema: Option<f32>,
+                        last_change_s: u32, override_until_s: Option<u32> }
+
+pub enum Input { Tick { now_s: u32, temp: Option<f32> }, // None = sensor fault
+                 SetManual(FanSpeed), ToggleMode, AllOff }
+
+pub enum Command { None, SendIr(FanSpeed) }
+
+impl Controller {
+    /// Pure function of (state, input, config) → Command. Fully unit-tested.
+    pub fn step(&mut self, in_: Input, cfg: &Config) -> Command {
+        // 1. handle manual/override + timeout → revert to Auto
+        // 2. smooth temp (EMA); track consecutive faults → Safe + safe_speed policy
+        // 3. desired = band_lookup(ema) with hysteresis vs self.current
+        // 4. enforce min_dwell; if changed → update state, return SendIr(desired)
+        // 5. else periodic re-assert window → SendIr(current)
+    }
+}
+```
+
+### `firmware/ir.rs` (NEC over RMT, GPIO9)
+```rust
+// NEC @ 38 kHz: 9ms mark / 4.5ms space header; bit mark 560µs;
+// '0' = 560µs space, '1' = 1690µs space; bytes sent LSB-first.
+// IMPORTANT: store the *captured raw 32-bit frame* per button — do NOT assume the
+// addr/~addr/cmd/~cmd complement layout (Atomberg may use extended NEC). Decode the
+// structure only if your capture confirms it.
+fn nec_frame(raw32: u32) -> Signal { /* build mark/space pulses from the raw bits */ }
+
+// NOTE: exact esp-idf-hal RMT types are VERSION-SPECIFIC — pin the crate and verify:
+//   older API ≈ TxRmtDriver + FixedLengthSignal<Pulse> + TransmitConfig::carrier(..)
+//   newer API ≈ channel/Symbol + CarrierConfig/apply_carrier + send_and_wait
+// The 38 kHz carrier is set in the channel/transmit CONFIG, not passed to send().
+pub struct Ir { tx: /* TxRmtDriver or channel driver */ }   // pin gpio9, 38 kHz carrier
+impl Ir {
+    pub fn send(&mut self, s: FanSpeed) {
+        if let Some(raw32) = ARIS_CODES.lookup(s) {   // from codes/aris.toml (verified)
+            self.tx.start_blocking(&nec_frame(raw32)).ok();
+        } // None ⇒ unsupported on this unit (e.g. no discrete OFF) ⇒ skip
+    }
+}
+```
+
+### `firmware/main.rs` (wiring)
+```rust
+fn main() -> anyhow::Result<()> {
+    esp_idf_svc::sys::link_patches();
+    let p = Peripherals::take()?;
+    let cfg = config::load_or_default();           // NVS
+    let sensor = Sht3x::new(I2cDriver::new(p.i2c0, p.pins.gpio32, p.pins.gpio33, &cfg_i2c)?);
+    let mut ir = Ir::new(p.rmt.channel0, p.pins.gpio9)?;
+    let mut ctrl = Controller::new(&cfg);
+
+    spawn(input_task); spawn(ui_task);
+    // Bounded channel; NetTask (optional) owns ALL Wi-Fi/MQTT/HTTP. ControlTask must
+    // NEVER call the network directly — it only enqueues and drops on backpressure.
+    let (tele_tx, tele_rx) = bounded_channel(8);
+    if cfg.wifi.is_some() { spawn(move || net_task(tele_rx)); }
+
+    let mut wdt = TaskWatchdog::new(Duration::from_secs(30))?;
+    loop {                                          // ControlTask (never blocks on network)
+        let now = uptime_s();
+        let temp = sensor.read().ok().map(|t| t + cfg.temp_offset_c);
+        if let Command::SendIr(s) = ctrl.step(Input::Tick{now_s: now, temp}, &cfg) {
+            ir.send(s);
+        }
+        let _ = tele_tx.try_send(Telemetry::snapshot(&ctrl, temp)); // non-blocking, may drop
+        wdt.feed();
+        sleep(Duration::from_secs(cfg.tick_s));
+    }
+}
+```
+
+---
+
+## 12. Test Plan
+
+- **Host unit tests (`cargo test -p control-core`):** band mapping, hysteresis (no oscillation at
+  boundaries), min-dwell enforcement, EMA, override entry/expiry, sensor-fault → SAFE → safe_speed
+  transitions, periodic re-assert timing. *These cover the safety-critical logic with zero hardware.*
+- **IR bench tests:** capture with TSOP, replay each code, confirm the fan responds; **confirm the
+  38 kHz carrier with a scope/logic analyzer** (a TSOP can't measure carrier frequency); measure
+  range/angle (onboard vs booster); verify toggle-vs-absolute button behaviour.
+- **Sensor tests:** vs reference thermometer; unplug sensor → confirm SAFE path and recovery.
+- **Simulated-temperature integration:** inject a temperature ramp/step (debug input) and watch the
+  state machine step speeds with correct dwell/hysteresis on a real timeline.
+- **Fail-safe drills:** pull sensor, kill Wi-Fi mid-publish, force brown-out, reboot mid-operation —
+  confirm control survives and restores from NVS.
+- **Soak test:** 24–72 h continuous — watch for watchdog resets, memory growth, Wi-Fi reconnect
+  storms, calibration drift.
+
+---
+
+## 13. Risks & Assumptions
+
+**Assumptions** (verify each during bring-up — don't build far on unverified ones)
+- Aris "power" is a discrete OFF/ON **or** is handled via state-tracked toggles, and speed buttons are
+  **absolute** (1–5) and wake the fan from OFF. *If false, OFF is disabled and S1 is the floor (§8).*
+- Aris uses **NEC IR**; the captured raw frames match this unit (no assumption about complement layout).
+- A 5 V USB supply powers the StickC permanently at the install location.
+- The StickC/booster can achieve line-of-sight to the fan's IR receiver.
+
+**Risks & mitigations**
+| Risk | Mitigation |
+|---|---|
+| **5 V I²C damages the ESP32** (Grove red is 5 V; some SHT modules pull-up to VIN) | Power sensor from 3V3; pull-ups to 3.3 V only; reject 5 V-referenced modules (§4) |
+| **Power is a toggle ⇒ re-assert flips fan ON/OFF** | Capture semantics first; never auto-resend toggles; disable OFF until a discrete code is verified (§8) |
+| Onboard IR too weak/narrow for ceiling reach | External driven IR LED (§4/§5); good aim/mounting |
+| Open-loop IR desync (human uses remote) | Periodic *absolute* re-assert; assumed-state tracking |
+| **esp-idf-hal RMT API drifts between versions** | **Pin** `esp-idf-hal`; keep the IR snippet aligned to the pinned version |
+| Xtensa Rust toolchain churn/breakage | **Pin** crate + `espup` versions; lockfile; fallback to PlatformIO/IDF (logic ports unchanged) |
+| No M5 board crate (LCD/PMU manual) | Keep LCD optional/non-critical; use `mipidsi`/`axp192`; control path needs none of it |
+| SHT31 self-heating / poor placement | Cable mount away from body; single-shot/heater-off; calibration offset (§9) |
+| Sensor failure leaves fan mis-driven | SAFE state + grace timeout + watchdog (§8) |
+| NVS flash wear from frequent writes | Debounce writes; don't persist every auto speed change (§5) |
+| Secrets leakage | `cfg.toml` git-ignored; NVS provisioning; never commit credentials |
+
+---
+
+## 14. Alternatives if the Fan Uses Wi-Fi / RF / BLE Instead of IR
+
+The Aris is **IR + Wi-Fi** (no RF/BLE primary). If IR proves unreliable, or for a future model:
+
+- **Wi-Fi (the realistic Atomberg alternative):**
+  - *Cloud:* register at `developer.atomberg-iot.com` for `api_key` + `refresh_token`; the StickC
+    (`esp-idf-svc` HTTP client) calls the Atomberg IoT REST API to set speed/power. Two-way state.
+    Downsides: cloud dependency, internet required, credentials to secure (git-ignored).
+  - *Local LAN:* the smart fan emits **state over UDP** locally (the Home Assistant integration
+    listens on **UDP 5625**), giving near-real-time feedback for closed-loop control. Local *command*
+    control also appears possible, but the exact port/payload is **undocumented** — capture it with
+    Wireshark or read the current Atomberg HA integration source before relying on it (don't hard-code
+    an unverified port). Reuse the same `control-core`; only the actuator backend swaps from `SendIr`
+    to a `SetSpeed` over HTTP/UDP.
+- **RF (433/315 MHz)** — only if a future fan used it: add a CC1101 / RXB6+FS1000A module (SPI/UART),
+  capture frames with an RTL-SDR or the CC1101, replay. Extra hardware; not needed for Aris.
+- **BLE** — if a model exposed a BLE control characteristic: use ESP-IDF **NimBLE** via the
+  `esp32-nimble` crate (or C bindings) to write it — note `esp-idf-svc` is *not* a high-level BLE API.
+  Reverse-engineer with nRF Connect first. Speculative: no Atomberg BLE control channel is known.
+
+The control core, calibration, and fail-safe design are **actuator-agnostic** — swapping IR for
+Wi-Fi/RF/BLE changes only the `Command` backend.
+
+---
+
+## 15. Open Questions / Future Work
+- Confirm Aris NEC address/command bytes against the physical remote during bring-up.
+- Decide telemetry sink: MQTT→Home Assistant (charts in HA/Grafana) vs on-device web sparkline.
+- Optional: schedule/quiet-hours (needs NTP), humidity-aware comfort index, presence gating.
