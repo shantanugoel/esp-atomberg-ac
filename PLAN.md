@@ -1,7 +1,7 @@
-# Temperature-Controlled Atomberg Fan — Project Plan
+# Temperature/Humidity-Controlled Atomberg Fan — Project Plan
 
-Automatically control an **Atomberg Aris** ceiling fan's speed from **room temperature**,
-using an **M5StickC Plus 1.1** and an **external I²C temperature/humidity sensor (SHT3x)**.
+Automatically control an **Atomberg Aris** ceiling fan's speed from **room temperature + relative
+humidity**, using an **M5StickC Plus 1.1** and an **external I²C SHT3x sensor**.
 
 **No Arduino framework.** Control is **non-invasive**: we *emulate the IR remote* — we do **not**
 touch AC mains wiring or open the fan.
@@ -16,9 +16,9 @@ touch AC mains wiring or open the fan.
 | **Why IR (not Wi-Fi)** | User's Aris supports both; IR is simpler, fully local, and the chosen primary path. Wi-Fi is **optional telemetry only**. |
 | **Language / framework** | **Rust on ESP-IDF (`std`)** — `esp-idf-hal` + `esp-idf-svc`. Honors the "Rust-first" preference *and* is practical because it rides the mature ESP-IDF C SDK for RMT(IR)/I²C/Wi-Fi. |
 | **Fallback ladder** | Rust(std) → **PlatformIO `framework=espidf`** → **native ESP-IDF (C)**. Never Arduino. |
-| **Sensor** | **SHT31/SHT30** (**3.3 V-safe**) over Grove I²C (GPIO32 SDA / GPIO33 SCL), on a short cable away from the device to avoid self-heating. Power from 3V3, not the Grove 5 V rail. |
+| **Sensor** | **SHT30 GY-SHT30-D** now chosen (SHT31 remains compatible). Use Grove I²C pins (GPIO32 SDA / GPIO33 SCL), on a short cable away from the device to avoid self-heating. Power from **3V3**, not the Grove 5 V rail. |
 | **Connectivity** | Standalone by default. **If** Wi-Fi creds are provisioned → enable NTP + telemetry (MQTT/Home Assistant, optional on-device web chart). Network failure must **never** affect fan control. |
-| **Safety-critical core** | Sensor→filter→hysteresis state machine→IR is a self-contained, host-unit-tested loop. Independent of, and unblocked by, networking. |
+| **Safety-critical core** | Sensor→temp/RH filter→comfort-index hysteresis state machine→IR is a self-contained, host-unit-tested loop. Independent of, and unblocked by, networking. |
 
 ---
 
@@ -87,15 +87,16 @@ User already owns the M5StickC Plus 1.1, so that's a flash target, not a purchas
 | # | Item | Purpose | Approx ₹ | Where (India) |
 |---|---|---|---|---|
 | 1 | **M5StickC Plus 1.1** *(owned)* | MCU + built-in IR LED (G9) + LCD + buttons + buzzer | — | Robu, Robocraze, SilverlineEdge |
-| 2 | **SHT31 (or SHT30) I²C module**, Grove or HW-611/breakout — **must be 3.3 V-safe** (no 5 V-referenced pull-ups) | Room temp + humidity (±0.3 °C) | ₹250–₹700 | Robu, Robocraze, Quartz, Evelta |
+| 2 | **SHT30 GY-SHT30-D I²C module** *(owned; Robu unwelded board)*, or SHT31 equivalent — **must be 3.3 V-safe on SDA/SCL** (no 5 V-referenced pull-ups) | Room temp + humidity (about ±0.3 °C, ±2–3% RH class) | ₹150–₹700 | Robu, Robocraze, Quartz, Evelta |
 | 3 | **Grove–HY2.0 4-pin cable** (or DuPont jumpers) | Connect sensor to Grove port; lets sensor sit away from device | ₹40–₹120 | Robu, Robocraze |
 | 4 | **External IR booster** *(expect to need this for ceiling reach)*: 5 mm 940 nm IR LED + NPN (2N2222/BC547, low-side) + **1 kΩ base** & ~33–100 Ω LED series resistor on G26 (or a logic-level MOSFET, e.g. 2N7002/AO3400, for higher LED current) | Stronger, aimable IR than the onboard LED | ₹30–₹80 | any local electronics shop / Robu |
 | 5 | **IR receiver for capture/verify** *(bench only)*: TSOP1738 / VS1838B (38 kHz) | Capture & confirm the Aris NEC codes (StickC has **no** IR receiver) | ₹20–₹60 | Robu, Robocraze |
 | 6 | Small enclosure / mount + USB-C 5 V supply (always-on) | Permanent install near the fan with line-of-sight | ₹100–₹400 | local / Amazon.in |
 
-> SHT40 / M5Stack ENV-IV Hat is *not* reliably stocked in India — SHT31 modules are the pragmatic
-> equivalent. DS18B20 waterproof probe (₹64–₹299) is a fine **alternative** sensor (1-Wire) if a
-> rugged remote probe is preferred over I²C.
+> SHT40 / M5Stack ENV-IV Hat is *not* reliably stocked in India — the chosen SHT30 board is the
+> pragmatic equivalent for this project. DS18B20 waterproof probe (₹64–₹299) is a fine
+> **temperature-only alternative** (1-Wire) if a rugged remote probe is preferred over I²C, but it
+> cannot support humidity-aware comfort control by itself.
 
 ---
 
@@ -110,7 +111,7 @@ GPIO9  ── (internal IR LED)               Onboard IR TX via RMT — no wirin
                                           generalize to other ESP32 boards; use G26 IR if G9
                                           causes boot/flash trouble.
 GPIO32 ── SDA ─┐                          Grove pinout: red=5V, black=GND, yellow=G32, white=G33
-GPIO33 ── SCL ─┤  SHT31 module            ⚠ Power the sensor from 3V3, NOT the Grove 5 V red wire.
+GPIO33 ── SCL ─┤  SHT30 GY-SHT30-D        ⚠ Power the sensor from 3V3, NOT the Grove 5 V red wire.
 3V3 ───── VIN ─┤                          ESP32 GPIOs are NOT 5 V-tolerant. I²C addr 0x44/0x45.
 GND ───── GND ─┘                          Pull-ups (4.7 kΩ) MUST go to 3.3 V, never 5 V. Reject any
                                           module whose SDA/SCL are pulled up to a 5 V VIN.
@@ -124,9 +125,10 @@ Optional external IR booster (low-side NPN; IR LED on the high side):
 ```
 
 > **Before powering the sensor, confirm the Grove rail (5 V) and how your module references its I²C
-> pull-ups** — a module that pulls SDA/SCL to 5 V can damage the ESP32. When in doubt, power from 3V3
-> and add your own 3.3 V pull-ups. Place the SHT31 on the cable a few cm from the StickC body — the
-> AXP192/ESP32 self-heat and will bias an on-body reading high (see §9 Calibration).
+> pull-ups** — a module that accepts 5 V on VIN may still pull SDA/SCL to VIN and damage the ESP32.
+> When in doubt, power from 3V3 and add your own 3.3 V pull-ups. With a meter, idle SDA/SCL should be
+> about 3.3 V, not 5 V. Place the SHT30 on the cable a few cm from the StickC body — the AXP192/ESP32
+> self-heat and will bias an on-body reading high (see §9 Calibration).
 
 ---
 
@@ -141,8 +143,8 @@ esp-atomberg-ac/
 ├─ control-core/              # no_std-friendly, NO esp deps  → cargo test on host
 │  ├─ src/lib.rs
 │  ├─ src/model.rs            # Mode, FanSpeed, Config, Reading, Command, Telemetry
-│  ├─ src/filter.rs           # EMA / median smoothing of temperature
-│  ├─ src/control.rs          # hysteresis + dwell + speed mapping state machine
+│  ├─ src/filter.rs           # EMA / median smoothing of temperature + relative humidity
+│  ├─ src/control.rs          # comfort-index hysteresis + dwell + speed mapping state machine
 │  └─ src/failsafe.rs         # sensor-loss / safe-state policy
 ├─ firmware/                  # bin crate, esp-idf-hal + esp-idf-svc (std)
 │  ├─ src/main.rs             # task wiring, peripheral init, watchdog
@@ -160,9 +162,9 @@ esp-atomberg-ac/
 ### Tasks (FreeRTOS threads via `std::thread`; set priority/stack with esp-idf-hal `ThreadSpawnConfiguration` before spawn — the Priority column is otherwise conceptual)
 | Task | Priority | Period | Responsibility |
 |---|---|---|---|
-| **ControlTask** | high | 1–5 s tick | read sensor → filter → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
+| **ControlTask** | high | 1–5 s tick | read temp+RH sensor → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
 | **InputTask** | med | event | debounce buttons → Mode/Override/Speed events into control |
-| **UiTask** | low | ~5 Hz | render temp, speed, mode, Wi-Fi/error state on LCD + status LED |
+| **UiTask** | low | ~5 Hz | render temp, RH, comfort value, speed, mode, Wi-Fi/error state on LCD + status LED |
 | **NetTask** *(opt)* | low | as needed | **only if Wi-Fi provisioned**: connect, SNTP, publish telemetry (MQTT/Home Assistant) + optional web chart. Failures logged, **never** block control |
 
 ### Cross-cutting
@@ -170,7 +172,8 @@ esp-atomberg-ac/
   to self-heal missed frames or human remote use — **but only for idempotent absolute commands**
   (speed 1–5). **Never periodically re-assert a *toggle*** (see IR actuator semantics, §8):
   re-sending a power-toggle would flip the fan to the wrong state.
-- **Config & state** persisted in **NVS** (thresholds, hysteresis, dwell, calibration offset, mode).
+- **Config & state** persisted in **NVS** (comfort thresholds, humidity bias, hysteresis, dwell,
+  temp/RH calibration offsets, mode).
   Compiled-in defaults; editable via button+LCD menu and, if networked, a web form. **Debounce NVS
   writes** — do *not* persist every automatic speed change (flash wear); persist config/manual-mode
   changes and occasional snapshots only.
@@ -178,12 +181,35 @@ esp-atomberg-ac/
 
 ---
 
-## 6. Temperature → Speed Logic + Hysteresis
+## 6. Temperature + Humidity → Speed Logic + Hysteresis
 
-Inputs are smoothed (EMA, α≈0.2, ~1–5 s sampling) before any decision. Mapping is an explicit,
-testable **band table** (defaults; all NVS-configurable). Aris exposes absolute speeds 1–5 + Boost.
+Inputs are smoothed before any decision: temperature EMA α≈0.2, relative-humidity EMA α≈0.1,
+sampled every ~1–5 s. The controller computes a simple, explicit **comfort temperature** and feeds
+that into the same band-table state machine:
 
-| Smoothed temp (°C) | Target speed |
+```
+comfort_c = filtered_temp_c + humidity_bias_c(filtered_temp_c, filtered_rh_pct)
+```
+
+The fan does **not** dehumidify the room, so humidity should not independently command high speed
+when the room is cool. Humidity only increases the effective temperature when the room is already
+warm.
+
+Default humidity bias (all NVS-configurable):
+
+| Filtered RH | Bias added to temperature |
+|---|---|
+| ≤ 55% RH | +0.0 °C |
+| 55–65% RH | +0.5 °C |
+| 65–75% RH | +1.0 °C |
+| 75–85% RH | +1.5 °C |
+| > 85% RH | +2.0 °C |
+
+Only apply the humidity bias when `filtered_temp_c >= 26.0`; below that, set `comfort_c` equal to
+`filtered_temp_c`. Mapping is an explicit, testable **band table** (defaults; all NVS-configurable).
+Aris exposes absolute speeds 1–5 + Boost.
+
+| Comfort temp (°C) | Target speed |
 |---|---|
 | < 24.0 | **OFF** |
 | 24.0 – 25.9 | 1 |
@@ -198,14 +224,15 @@ testable **band table** (defaults; all NVS-configurable). Aris exposes absolute 
 
 **Anti-oscillation (three independent guards):**
 1. **Hysteresis / deadband:** apply ±`H` (default 0.6 °C) around each boundary — only step *up* when
-   temp exceeds the upper edge + H, step *down* when below the lower edge − H.
+   comfort temp exceeds the upper edge + H, step *down* when below the lower edge − H.
 2. **Minimum dwell:** no speed change within `min_dwell` (default 90 s) of the last change — protects
    the motor and avoids IR command storms.
-3. **Smoothing:** EMA removes sensor jitter and transient drafts.
+3. **Smoothing:** separate temp/RH EMAs remove sensor jitter and transient drafts.
 
-*Alternative model (documented, not default):* proportional — `speed = clamp(round((T − Tset)/step) +
-base)` around a single setpoint `Tset`. The band table is the default because it is trivially
-unit-testable and easy to reason about.
+*Alternative model (documented, not default):* true heat-index / humidex / dew-point based control, or
+proportional control with `speed = clamp(round((comfort_c − Tset)/step) + base)`. The simple bias +
+band table is the default because it is transparent, robust in the 24–35 °C indoor range, and
+trivially unit-testable.
 
 ---
 
@@ -216,7 +243,8 @@ unit-testable and easy to reason about.
 - **Button A:** toggle **Auto ↔ Manual**; long-press = **all-off**.
 - **Auto-revert:** manual override expires after `override_timeout` (default 2 h) and returns to Auto
   — so a forgotten override doesn't defeat the thermostat.
-- LCD always shows current **Mode** (AUTO/MANUAL/SAFE/OFF), target speed, and live temp.
+- LCD always shows current **Mode** (AUTO/MANUAL/SAFE/OFF), target speed, live temp/RH, and computed
+  comfort temp.
 - Human use of the physical remote can desync assumed state; the periodic **re-assert** (§5)
   reconciles it in Auto.
 
@@ -226,7 +254,7 @@ unit-testable and easy to reason about.
 
 | Condition | Response |
 |---|---|
-| **Sensor read error / NaN / out-of-range / stale** (N consecutive, default 5) | Enter **SAFE**: hold last-good speed, flag on LCD + blink LED + buzzer chirp. |
+| **Sensor read error / bad CRC / NaN / out-of-range / stale temp or RH** (N consecutive, default 5) | Enter **SAFE**: hold last-good speed, flag on LCD + blink LED + buzzer chirp. |
 | Persistent sensor loss > `safe_grace` (default 10 min) | Drop to `safe_speed` — **default a fixed low speed (S1)**, not OFF, so a hot room isn't left un-cooled. OFF allowed only if a discrete OFF code is verified. Configurable. |
 | **Firmware hang** | **Task Watchdog** (fed only by ControlTask) reboots. |
 | **Brown-out / power loss** | ESP32 brown-out detector. On restart, restore *config + mode* from NVS but **do not send any IR until a fresh valid sensor reading computes a target** (avoids re-asserting a stale/surprising speed at boot). |
@@ -247,8 +275,9 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 
 ## 9. Calibration
 
-1. **Sensor offset:** compare SHT31 against a reference thermometer in steady air; store
-   `temp_offset` in NVS. Re-check after final mounting (enclosure + airflow change the reading).
+1. **Sensor offsets:** compare SHT30 against a reference thermometer/hygrometer in steady air; store
+   `temp_offset_c` and optional `rh_offset_pct` in NVS. Re-check after final mounting (enclosure +
+   airflow change the reading).
 2. **Self-heating:** keep the sensor on its cable a few cm from the StickC; verify no upward drift
    after 30 min of continuous operation.
 3. **IR codes:** **capture the Aris frames** for power/speed1–5/boost/timer/sleep with a
@@ -260,7 +289,8 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
    booster (expect to need the booster for a ceiling fan).
 5. **Sensor mode:** use SHT3x **single-shot** measurements with the **heater disabled** at a modest
    rate; use 100 kHz I²C if the cable is long/noisy.
-6. **Tune** hysteresis `H`, `min_dwell`, EMA α, and the band table to your room over a day.
+6. **Tune** hysteresis `H`, `min_dwell`, temp/RH EMA α, humidity bias, and the band table to your
+   room over a day.
 
 ---
 
@@ -271,12 +301,12 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 2. **Scaffold:** `cargo generate esp-rs/esp-idf-template` (chip `esp32`); add the `control-core`
    crate; set MCU in `.cargo/config.toml`.
 3. **Blink/log:** flash a hello-world (`espflash`) to confirm board + toolchain.
-4. **Sensor:** bring up I²C + SHT31; print temperature; add EMA filter.
+4. **Sensor:** bring up I²C + SHT30; print temperature + RH; add separate EMA filters.
 5. **IR capture:** with TSOP receiver (bench), capture Aris NEC codes; record in `codes/aris.toml`.
 6. **IR TX:** implement NEC encoder on RMT (GPIO9, 38 kHz); verify each speed physically toggles the
    fan. Add external IR booster if reach is weak.
-7. **Control core:** implement `control::step()` (band table + hysteresis + dwell) and **write host
-   unit tests** (`cargo test -p control-core`).
+7. **Control core:** implement `control::step()` (temp/RH comfort bias + band table + hysteresis +
+   dwell) and **write host unit tests** (`cargo test -p control-core`).
 8. **Integrate:** wire ControlTask + InputTask + UiTask; NVS config; watchdog; fail-safe.
 9. **Override/UI:** buttons, LCD status, mode revert.
 10. **Optional Wi-Fi:** if `cfg.toml` present → NetTask: Wi-Fi + SNTP + MQTT telemetry (and/or web
@@ -293,20 +323,37 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 pub enum FanSpeed { Off, S1, S2, S3, S4, S5, Boost }
 pub enum Mode { Auto, Manual, Safe }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    pub temp_c: f32,
+    pub rh_pct: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HumidityBiasBand {
+    pub rh_above_pct: f32,
+    pub bias_c: f32,
+}
+
 pub struct Config {
-    pub bands: [(f32, FanSpeed); N], // ascending temp → speed
+    pub bands: [(f32, FanSpeed); N], // ascending comfort temp → speed
+    pub humidity_bias: [HumidityBiasBand; M],
+    pub humidity_bias_min_temp_c: f32, // default 26.0
     pub hysteresis_c: f32,           // default 0.6
     pub min_dwell_s: u32,            // default 90
-    pub ema_alpha: f32,              // default 0.2
+    pub temp_ema_alpha: f32,         // default 0.2
+    pub rh_ema_alpha: f32,           // default 0.1
     pub override_timeout_s: u32,     // default 7200
     pub safe_speed: FanSpeed,        // default S1 (NOT Off unless a discrete OFF is verified)
     pub temp_offset_c: f32,          // calibration
+    pub rh_offset_pct: f32,          // calibration
 }
 
-pub struct Controller { mode: Mode, current: FanSpeed, ema: Option<f32>,
+pub struct Controller { mode: Mode, current: FanSpeed,
+                        temp_ema: Option<f32>, rh_ema: Option<f32>,
                         last_change_s: u32, override_until_s: Option<u32> }
 
-pub enum Input { Tick { now_s: u32, temp: Option<f32> }, // None = sensor fault
+pub enum Input { Tick { now_s: u32, reading: Option<Reading> }, // None = sensor fault
                  SetManual(FanSpeed), ToggleMode, AllOff }
 
 pub enum Command { None, SendIr(FanSpeed) }
@@ -315,10 +362,11 @@ impl Controller {
     /// Pure function of (state, input, config) → Command. Fully unit-tested.
     pub fn step(&mut self, in_: Input, cfg: &Config) -> Command {
         // 1. handle manual/override + timeout → revert to Auto
-        // 2. smooth temp (EMA); track consecutive faults → Safe + safe_speed policy
-        // 3. desired = band_lookup(ema) with hysteresis vs self.current
-        // 4. enforce min_dwell; if changed → update state, return SendIr(desired)
-        // 5. else periodic re-assert window → SendIr(current)
+        // 2. validate/smooth temp + RH; track consecutive faults → Safe + safe_speed policy
+        // 3. comfort_c = temp_ema + humidity_bias(temp_ema, rh_ema)
+        // 4. desired = band_lookup(comfort_c) with hysteresis vs self.current
+        // 5. enforce min_dwell; if changed → update state, return SendIr(desired)
+        // 6. else periodic re-assert window → SendIr(current)
     }
 }
 ```
@@ -365,11 +413,14 @@ fn main() -> anyhow::Result<()> {
     let mut wdt = TaskWatchdog::new(Duration::from_secs(30))?;
     loop {                                          // ControlTask (never blocks on network)
         let now = uptime_s();
-        let temp = sensor.read().ok().map(|t| t + cfg.temp_offset_c);
-        if let Command::SendIr(s) = ctrl.step(Input::Tick{now_s: now, temp}, &cfg) {
+        let reading = sensor.read().ok().map(|r| Reading {
+            temp_c: r.temp_c + cfg.temp_offset_c,
+            rh_pct: (r.rh_pct + cfg.rh_offset_pct).clamp(0.0, 100.0),
+        });
+        if let Command::SendIr(s) = ctrl.step(Input::Tick{now_s: now, reading}, &cfg) {
             ir.send(s);
         }
-        let _ = tele_tx.try_send(Telemetry::snapshot(&ctrl, temp)); // non-blocking, may drop
+        let _ = tele_tx.try_send(Telemetry::snapshot(&ctrl, reading)); // non-blocking, may drop
         wdt.feed();
         sleep(Duration::from_secs(cfg.tick_s));
     }
@@ -380,15 +431,19 @@ fn main() -> anyhow::Result<()> {
 
 ## 12. Test Plan
 
-- **Host unit tests (`cargo test -p control-core`):** band mapping, hysteresis (no oscillation at
-  boundaries), min-dwell enforcement, EMA, override entry/expiry, sensor-fault → SAFE → safe_speed
-  transitions, periodic re-assert timing. *These cover the safety-critical logic with zero hardware.*
+- **Host unit tests (`cargo test -p control-core`):** comfort band mapping, humidity-bias table,
+  no humidity boost below `humidity_bias_min_temp_c`, hysteresis (no oscillation at temp/RH
+  boundaries), min-dwell enforcement, temp/RH EMA, override entry/expiry, sensor-fault → SAFE →
+  safe_speed transitions, periodic re-assert timing. *These cover the safety-critical logic with zero
+  hardware.*
 - **IR bench tests:** capture with TSOP, replay each code, confirm the fan responds; **confirm the
   38 kHz carrier with a scope/logic analyzer** (a TSOP can't measure carrier frequency); measure
   range/angle (onboard vs booster); verify toggle-vs-absolute button behaviour.
-- **Sensor tests:** vs reference thermometer; unplug sensor → confirm SAFE path and recovery.
-- **Simulated-temperature integration:** inject a temperature ramp/step (debug input) and watch the
-  state machine step speeds with correct dwell/hysteresis on a real timeline.
+- **Sensor tests:** vs reference thermometer/hygrometer; unplug sensor or corrupt either temp/RH
+  sample → confirm SAFE path and recovery.
+- **Simulated temp/RH integration:** inject temperature and humidity ramps/steps (debug input) and
+  watch the state machine step speeds with correct comfort bias, dwell, and hysteresis on a real
+  timeline.
 - **Fail-safe drills:** pull sensor, kill Wi-Fi mid-publish, force brown-out, reboot mid-operation —
   confirm control survives and restores from NVS.
 - **Soak test:** 24–72 h continuous — watch for watchdog resets, memory growth, Wi-Fi reconnect
@@ -402,6 +457,7 @@ fn main() -> anyhow::Result<()> {
 - Aris "power" is a discrete OFF/ON **or** is handled via state-tracked toggles, and speed buttons are
   **absolute** (1–5) and wake the fan from OFF. *If false, OFF is disabled and S1 is the floor (§8).*
 - Aris uses **NEC IR**; the captured raw frames match this unit (no assumption about complement layout).
+- The GY-SHT30-D board's SDA/SCL idle levels are verified at 3.3 V when powered from 3V3.
 - A 5 V USB supply powers the StickC permanently at the install location.
 - The StickC/booster can achieve line-of-sight to the fan's IR receiver.
 
@@ -415,7 +471,8 @@ fn main() -> anyhow::Result<()> {
 | **esp-idf-hal RMT API drifts between versions** | **Pin** `esp-idf-hal`; keep the IR snippet aligned to the pinned version |
 | Xtensa Rust toolchain churn/breakage | **Pin** crate + `espup` versions; lockfile; fallback to PlatformIO/IDF (logic ports unchanged) |
 | No M5 board crate (LCD/PMU manual) | Keep LCD optional/non-critical; use `mipidsi`/`axp192`; control path needs none of it |
-| SHT31 self-heating / poor placement | Cable mount away from body; single-shot/heater-off; calibration offset (§9) |
+| SHT30 self-heating / poor placement | Cable mount away from body; single-shot/heater-off; temp/RH calibration offsets (§9) |
+| Humidity reading over-drives the fan in cool weather | Apply humidity bias only above `humidity_bias_min_temp_c`; unit-test this guard (§6/§12) |
 | Sensor failure leaves fan mis-driven | SAFE state + grace timeout + watchdog (§8) |
 | NVS flash wear from frequent writes | Debounce writes; don't persist every auto speed change (§5) |
 | Secrets leakage | `cfg.toml` git-ignored; NVS provisioning; never commit credentials |
@@ -450,4 +507,4 @@ Wi-Fi/RF/BLE changes only the `Command` backend.
 ## 15. Open Questions / Future Work
 - Confirm Aris NEC address/command bytes against the physical remote during bring-up.
 - Decide telemetry sink: MQTT→Home Assistant (charts in HA/Grafana) vs on-device web sparkline.
-- Optional: schedule/quiet-hours (needs NTP), humidity-aware comfort index, presence gating.
+- Optional: schedule/quiet-hours (needs NTP), presence gating, alternate heat-index/humidex model.
