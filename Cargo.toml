@@ -1,0 +1,22 @@
+[workspace]
+members = ["control-core", "firmware"]
+default-members = ["control-core"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+anyhow = "=1.0.103"
+esp-idf-hal = "=0.46.2"
+esp-idf-svc = "=0.52.1"
+embuild = "=0.33.1"
+log = "=0.4.33"
+toml = "=0.8.23"
+
+[workspace.metadata.esp-atomberg-ac]
+mcu = "esp32"
+target = "xtensa-esp32-espidf"
+esp_idf_version = "v5.5.3"

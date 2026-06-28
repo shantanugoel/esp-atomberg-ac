@@ -1,0 +1,5 @@
+# M5StickC Plus 1.1 uses GPIOs in the ESP32 flash-pin range for board wiring
+# such as IR TX (GPIO9) and the red LED (GPIO10), so keep flash mode in DIO.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

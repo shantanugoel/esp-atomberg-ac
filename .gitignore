@@ -1,0 +1,10 @@
+/target/
+/.embuild/
+/cfg.toml
+*.bin
+*.elf
+*.map
+
+# ESP-IDF generated local configuration; defaults are versioned separately.
+/firmware/sdkconfig
+/firmware/sdkconfig.old

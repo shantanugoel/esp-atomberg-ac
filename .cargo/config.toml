@@ -1,0 +1,21 @@
+[alias]
+build-fw = "build -p firmware --target xtensa-esp32-espidf"
+flash-fw = "run -p firmware --target xtensa-esp32-espidf"
+test-core = "test -p control-core"
+
+[target.xtensa-esp32-espidf]
+linker = "ldproxy"
+runner = "espflash flash --monitor"
+rustflags = [
+  "--cfg",
+  "espidf_time64",
+  "-Clink-arg=--ldproxy-linker=xtensa-esp32-elf-gcc",
+]
+
+[env]
+MCU = "esp32"
+ESP_IDF_VERSION = "v5.5.3"
+ESP_IDF_SDKCONFIG_DEFAULTS = { value = "../firmware/sdkconfig.defaults", relative = true }
+
+[unstable]
+build-std = ["std", "panic_abort"]
