@@ -28,7 +28,7 @@ touch AC mains wiring or open the fan.
 
 | Method | Used by Atomberg? | Notes |
 |---|---|---|
-| **IR (infrared)** | **Yes — primary for the standard BLDC remote.** Renesa, Efficio, **Aris** verified to use **NEC protocol @ 38 kHz**. | Discrete buttons: Power, Speed 1–5 (absolute), Boost/Turbo, Timer, Sleep. Reverse-engineered command sets exist publicly (verify against *your* unit). |
+| **IR (infrared)** | **Yes — primary for the standard BLDC remote.** Renesa, Efficio, **Aris** verified to use **NEC protocol @ 38 kHz**. | Discrete buttons: Power, Speed 1–5 (absolute), Boost/Turbo, Timer, Sleep. Seed from the public Atomberg BLDC IR table in `Mobasheera/Atomberg-BLDC-IR-Remote` (`README.md` "Verified NEC Commands" or `remote-configs/Atomberg_Fan.irplus`; initial reference: Glen Zac's Atomberg Gorilla/Efficio post), then verify against *your* unit. |
 | **Wi-Fi / app** | **Yes — on "smart" models** (Aris is dual IR + Wi-Fi). | Official **Atomberg IoT Developer Portal** (`developer.atomberg-iot.com`) issues `api_key` + `refresh_token`; cloud control plus a **local LAN state push over UDP port 5625**. More moving parts, cloud dependency. |
 | **BLE** | Not a documented primary control channel. | May appear only for provisioning on some smart models. Not relied upon. |
 | **RF (433/2.4 GHz)** | **No evidence** Atomberg fans use RF remotes. | Some other-brand BLDC fans do; Atomberg's standard remote is IR. |
@@ -337,9 +337,15 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
    airflow change the reading).
 2. **Self-heating:** keep the sensor on its cable a few cm from the StickC; verify no upward drift
    after 30 min of continuous operation.
-3. **IR codes:** **capture the Aris frames** for power/speed1–5/boost/timer/sleep with a
-   TSOP1738/VS1838B (the StickC has no IR RX). Save the **raw 32-bit frames** to `codes/aris.toml`
-   and record the actuator-semantics answers (toggle vs discrete OFF; absolute speed; wake-from-off).
+3. **IR codes:** don't rediscover from scratch. Seed `codes/aris.toml` from the public Atomberg BLDC
+   IR table at
+   `https://github.com/Mobasheera/Atomberg-BLDC-IR-Remote` (`README.md` "Verified NEC Commands" or
+   `remote-configs/Atomberg_Fan.irplus`). It lists 32-bit NEC commands for Power, Speed 1–5, Boost,
+   Timer, and Sleep, and credits Glen Zac's Atomberg Gorilla/Efficio IR-code post as the initial
+   reference. Then bench-verify those raw frames on this exact Aris with a TSOP1738/VS1838B (the
+   StickC has no IR RX), and capture locally only if a command differs. Record source URL, exact fan
+   model/revision, and actuator-semantics answers (power toggle vs discrete OFF; absolute speed;
+   wake-from-off). Treat the published Power command as a toggle until this unit proves otherwise.
    A TSOP *demodulates* the carrier, so it verifies mark/space timing **but not the carrier
    frequency** — use a scope/photodiode/logic analyzer to confirm ~38 kHz.
 4. **IR reach:** measure effective range/angle from the install spot; decide onboard LED vs external
@@ -362,7 +368,10 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 3. **Blink/log:** flash a hello-world (`espflash`) to confirm board + toolchain.
 4. **Sensor:** bring up I²C on GPIO26/GPIO0 + SHT30; scan `0x44`/`0x45`; print temperature + RH;
    add separate EMA filters.
-5. **IR capture:** with TSOP receiver (bench), capture Aris NEC codes; record in `codes/aris.toml`.
+5. **IR codes:** seed from `Mobasheera/Atomberg-BLDC-IR-Remote`
+   (`README.md` "Verified NEC Commands" or `remote-configs/Atomberg_Fan.irplus`) into
+   `codes/aris.toml`, including the source URL and model notes; TSOP-verify on this Aris and capture
+   locally only for mismatches or missing commands.
 6. **IR TX:** implement NEC encoder on RMT (GPIO9, 38 kHz); verify each speed physically toggles the
    fan. Add external IR booster if reach is weak.
 7. **Control core:** implement `control::step()` (temp/RH comfort bias + band table + hysteresis +
