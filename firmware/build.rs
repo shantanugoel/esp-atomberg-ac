@@ -18,13 +18,32 @@ fn validate_build_config() {
 
     reject_secret_like_keys("", &value);
 
+    let control = value
+        .get("control")
+        .and_then(toml::Value::as_table)
+        .expect("firmware/build-config.toml must contain [control]");
+    let tick_seconds = get_i64(control, "control", "tick_seconds");
+    if !(1..=20).contains(&tick_seconds) {
+        panic!("control.tick_seconds must be between 1 and 20 seconds");
+    }
+
+    let heartbeat = value
+        .get("hardware")
+        .and_then(|hardware| hardware.get("heartbeat"))
+        .and_then(toml::Value::as_table)
+        .expect("firmware/build-config.toml must contain [hardware.heartbeat]");
+    let heartbeat_blink_seconds = get_i64(heartbeat, "hardware.heartbeat", "blink_seconds");
+    if !(0..=3600).contains(&heartbeat_blink_seconds) {
+        panic!("hardware.heartbeat.blink_seconds must be between 0 and 3600 seconds");
+    }
+
     let display = value
         .get("ui")
         .and_then(|ui| ui.get("display"))
         .and_then(toml::Value::as_table)
         .expect("firmware/build-config.toml must contain [ui.display]");
 
-    let power_mode = get_str(display, "power_mode");
+    let power_mode = get_str(display, "ui.display", "power_mode");
     match power_mode {
         "always_on" | "button_wake" => {}
         other => {
@@ -32,12 +51,12 @@ fn validate_build_config() {
         }
     }
 
-    let wake_seconds = get_i64(display, "wake_seconds");
+    let wake_seconds = get_i64(display, "ui.display", "wake_seconds");
     if !(1..=3600).contains(&wake_seconds) {
         panic!("ui.display.wake_seconds must be between 1 and 3600 seconds");
     }
 
-    let wake_button = get_str(display, "wake_button");
+    let wake_button = get_str(display, "ui.display", "wake_button");
     match wake_button {
         // Only Button A drives display wake today (PLAN §7). Forbid button_b so
         // the config can't silently claim an unimplemented behaviour.
@@ -47,33 +66,35 @@ fn validate_build_config() {
         }
     }
 
-    let wake_consumes_short_press = get_bool(display, "wake_consumes_short_press");
+    let wake_consumes_short_press = get_bool(display, "ui.display", "wake_consumes_short_press");
 
+    println!("cargo:rustc-env=ATOMBERG_CONTROL_TICK_SECONDS={tick_seconds}");
+    println!("cargo:rustc-env=ATOMBERG_HEARTBEAT_BLINK_SECONDS={heartbeat_blink_seconds}");
     println!("cargo:rustc-env=ATOMBERG_UI_POWER_MODE={power_mode}");
     println!("cargo:rustc-env=ATOMBERG_UI_WAKE_SECONDS={wake_seconds}");
     println!("cargo:rustc-env=ATOMBERG_UI_WAKE_BUTTON={wake_button}");
     println!("cargo:rustc-env=ATOMBERG_UI_WAKE_CONSUMES_SHORT_PRESS={wake_consumes_short_press}");
 }
 
-fn get_str<'a>(table: &'a toml::value::Table, key: &str) -> &'a str {
+fn get_str<'a>(table: &'a toml::value::Table, path: &str, key: &str) -> &'a str {
     table
         .get(key)
         .and_then(toml::Value::as_str)
-        .unwrap_or_else(|| panic!("ui.display.{key} must be a string"))
+        .unwrap_or_else(|| panic!("{path}.{key} must be a string"))
 }
 
-fn get_i64(table: &toml::value::Table, key: &str) -> i64 {
+fn get_i64(table: &toml::value::Table, path: &str, key: &str) -> i64 {
     table
         .get(key)
         .and_then(toml::Value::as_integer)
-        .unwrap_or_else(|| panic!("ui.display.{key} must be an integer"))
+        .unwrap_or_else(|| panic!("{path}.{key} must be an integer"))
 }
 
-fn get_bool(table: &toml::value::Table, key: &str) -> bool {
+fn get_bool(table: &toml::value::Table, path: &str, key: &str) -> bool {
     table
         .get(key)
         .and_then(toml::Value::as_bool)
-        .unwrap_or_else(|| panic!("ui.display.{key} must be a boolean"))
+        .unwrap_or_else(|| panic!("{path}.{key} must be a boolean"))
 }
 
 fn reject_secret_like_keys(prefix: &str, value: &toml::Value) {

@@ -252,6 +252,13 @@ impl Config {
         self.rh_offset_pct = self.rh_offset_pct.clamp(-20.0, 20.0);
         self.temp_ema_alpha = clamp01(self.temp_ema_alpha);
         self.rh_ema_alpha = clamp01(self.rh_ema_alpha);
+        if self.tick_s == 0 {
+            self.tick_s = Config::default().tick_s;
+        } else {
+            // ControlTask feeds a 30 s task watchdog once per loop; keep the
+            // firmware tick comfortably below that even if NVS is corrupt.
+            self.tick_s = self.tick_s.min(20);
+        }
         // Reset table edges wholesale if any are non-finite (band lookup assumes
         // finite, ascending edges).
         if self.bands.iter().any(|(edge, _)| !edge.is_finite()) {

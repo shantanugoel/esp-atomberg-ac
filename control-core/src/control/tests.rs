@@ -41,6 +41,23 @@ fn first_cmd(temp: f32, rh: f32) -> Command {
     tick(&mut c, 0, temp, rh, &cfg)
 }
 
+#[test]
+fn sanitize_keeps_firmware_tick_below_watchdog_window() {
+    let mut zero = Config {
+        tick_s: 0,
+        ..Config::default()
+    };
+    zero.sanitize();
+    assert_eq!(zero.tick_s, Config::default().tick_s);
+
+    let mut too_slow = Config {
+        tick_s: 120,
+        ..Config::default()
+    };
+    too_slow.sanitize();
+    assert_eq!(too_slow.tick_s, 20);
+}
+
 // --- band mapping (PLAN §6) ---
 
 #[test]

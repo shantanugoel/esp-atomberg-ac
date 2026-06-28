@@ -1,11 +1,20 @@
 # Non-secret compile-time firmware defaults.
 # Wi-Fi/MQTT/API credentials belong in git-ignored cfg.toml or NVS, never here.
 
+[control]
+# Seconds between sensor reads/control-core ticks. Larger values reduce wakeups
+# and I2C activity but slow automatic response and SAFE detection.
+tick_seconds = 5
+
+[hardware.heartbeat]
+# Seconds between short red LED heartbeat pulses. Set to 0 to keep the LED off.
+blink_seconds = 10
+
 [ui.display]
 # "always_on" keeps the dashboard visible while powered.
 # "button_wake" keeps the display off until the configured button wakes it.
 power_mode = "button_wake"
-wake_seconds = 30
+wake_seconds = 60
 wake_button = "button_a"
 
 # If true, a short wake-button press wakes the sleeping display without toggling mode.

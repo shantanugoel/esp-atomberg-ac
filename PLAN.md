@@ -169,7 +169,7 @@ esp-atomberg-ac/
 ### Tasks (FreeRTOS threads via `std::thread`; set priority/stack with esp-idf-hal `ThreadSpawnConfiguration` before spawn — the Priority column is otherwise conceptual)
 | Task | Priority | Period | Responsibility |
 |---|---|---|---|
-| **ControlTask** | high | 1–5 s tick | read temp+RH sensor → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
+| **ControlTask** | high | configurable 1–20 s tick (default from `firmware/build-config.toml`) | read temp+RH sensor → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
 | **InputTask** | med | event | debounce buttons → Mode/Override/Speed events into control |
 | **UiTask** | low | ~5 Hz | render LCD dashboard/sparkline from latest snapshots + status LED |
 | **NetTask** *(opt)* | low | as needed | **only if Wi-Fi provisioned**: connect, SNTP, publish telemetry (MQTT/Home Assistant) + optional web chart. Failures logged, **never** block control |
@@ -186,8 +186,9 @@ esp-atomberg-ac/
   changes and occasional snapshots only.
 - **Secrets** (`cfg.toml`/NVS provisioning) are git-ignored; never commit Wi-Fi/MQTT credentials.
 - **Build-time config:** non-secret firmware defaults live in `firmware/build-config.toml` and are
-  validated by `firmware/build.rs`. Use it for compile-time UI/pin defaults that should not consume
-  NVS or require a settings menu. Do not put Wi-Fi/MQTT/API credentials in this file.
+  validated by `firmware/build.rs`. Use it for compile-time control tick, heartbeat LED, UI/pin
+  defaults that should not consume NVS or require a settings menu. Do not put Wi-Fi/MQTT/API
+  credentials in this file.
 - **LCD/UI is informative, not safety-critical.** ControlTask publishes snapshots to UiTask through a
   bounded/non-blocking channel or shared latest-value slot. UiTask may drop frames and must never
   block sensor reads, IR sends, watchdog feeding, or fail-safe transitions.

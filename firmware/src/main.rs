@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use control_core::{Command, Config, Controller, FanSpeed, Input as CtrlInput, Mode};
 use esp_idf_hal::delay::FreeRtos;
-use esp_idf_hal::gpio::{AnyIOPin, InputPin, Level, OutputPin, PinDriver, Pull};
+use esp_idf_hal::gpio::{AnyIOPin, InputPin, OutputPin, PinDriver, Pull};
 use esp_idf_hal::i2c::{config::Config as I2cConfig, I2cDriver, I2C1};
 use esp_idf_hal::peripherals::Peripherals;
 use esp_idf_hal::spi::{
@@ -42,6 +42,8 @@ use ir::Ir;
 use sensor::Sht3x;
 use ui::{DisplayHw, PowerMode, SharedSnapshot, Snapshot, WakeSignal};
 
+const CONTROL_TICK_SECONDS: &str = env!("ATOMBERG_CONTROL_TICK_SECONDS");
+const HEARTBEAT_BLINK_SECONDS: &str = env!("ATOMBERG_HEARTBEAT_BLINK_SECONDS");
 const UI_POWER_MODE: &str = env!("ATOMBERG_UI_POWER_MODE");
 const UI_WAKE_SECONDS: &str = env!("ATOMBERG_UI_WAKE_SECONDS");
 const UI_WAKE_BUTTON: &str = env!("ATOMBERG_UI_WAKE_BUTTON");
@@ -49,6 +51,7 @@ const UI_WAKE_CONSUMES_SHORT_PRESS: &str = env!("ATOMBERG_UI_WAKE_CONSUMES_SHORT
 
 // Side-header I²C wiring (PLAN §4). 100 kHz keeps a long sensor cable robust.
 const I2C_BAUD_HZ: u32 = 100_000;
+const HEARTBEAT_PULSE_MS: u32 = 20;
 // The ESP32 SPI master path used by esp-idf-hal 0.46.2 rejects this display bus
 // above ~26.6 MHz. Keep the ST7789 clock comfortably below that so display init
 // cannot abort the boot path before ControlTask starts.
@@ -61,7 +64,7 @@ fn main() -> anyhow::Result<()> {
     info!("esp-atomberg-ac firmware {}", env!("CARGO_PKG_VERSION"));
     info!("target board: M5StickC Plus 1.1 / ESP32-PICO-D4");
     info!(
-        "ui defaults: power_mode={UI_POWER_MODE}, wake_seconds={UI_WAKE_SECONDS}, wake_button={UI_WAKE_BUTTON}, wake_consumes_short_press={UI_WAKE_CONSUMES_SHORT_PRESS}"
+        "build defaults: control_tick_s={CONTROL_TICK_SECONDS}, heartbeat_blink_s={HEARTBEAT_BLINK_SECONDS}, ui_power_mode={UI_POWER_MODE}, wake_seconds={UI_WAKE_SECONDS}, wake_button={UI_WAKE_BUTTON}, wake_consumes_short_press={UI_WAKE_CONSUMES_SHORT_PRESS}"
     );
 
     let peripherals = Peripherals::take()?;
@@ -70,13 +73,21 @@ fn main() -> anyhow::Result<()> {
     // --- persisted config (NVS) ---
     let nvs_partition = EspDefaultNvsPartition::take()?;
     let mut store = config::Store::new(nvs_partition)?;
-    let persisted = store.load(Config::default());
+    let mut base_cfg = Config::default();
+    base_cfg.tick_s = CONTROL_TICK_SECONDS.parse().unwrap_or(base_cfg.tick_s);
+    let persisted = store.load(base_cfg);
     let cfg = persisted.config; // sanitized, calibration applied
+    let heartbeat_blink_s: u32 = HEARTBEAT_BLINK_SECONDS.parse().unwrap_or(0);
     let mut last_user_mode = persisted.last_mode;
     let mut last_user_speed = persisted.last_speed;
     info!(
-        "config loaded: temp_offset={:.2} rh_offset={:.1} (last user mode={:?} speed={:?})",
-        cfg.temp_offset_c, cfg.rh_offset_pct, last_user_mode, last_user_speed
+        "config loaded: tick_s={} heartbeat_blink_s={} temp_offset={:.2} rh_offset={:.1} (last user mode={:?} speed={:?})",
+        cfg.tick_s,
+        heartbeat_blink_s,
+        cfg.temp_offset_c,
+        cfg.rh_offset_pct,
+        last_user_mode,
+        last_user_speed
     );
 
     // --- sensor + IR actuator (owned by ControlTask) ---
@@ -186,7 +197,7 @@ fn main() -> anyhow::Result<()> {
     let mut controller = Controller::new(&cfg);
     let mut last_sensor_ok_s: Option<u32> = None;
     let mut last_ir_s: Option<u32> = None;
-    let mut heartbeat = false;
+    let mut last_heartbeat_s: Option<u32> = None;
     let tick_period = Duration::from_secs(u64::from(cfg.tick_s.max(1)));
 
     loop {
@@ -218,10 +229,20 @@ fn main() -> anyhow::Result<()> {
             last_user_speed,
         );
 
-        // Feed the watchdog and blink the heartbeat once per tick.
+        // Feed the watchdog and pulse the heartbeat LED at its own low duty cycle.
         unsafe { esp_task_wdt_reset() };
-        heartbeat = !heartbeat;
-        let _ = led.set_level(if heartbeat { Level::Low } else { Level::High });
+        if heartbeat_blink_s > 0 {
+            let hb_now_s = uptime_s();
+            if last_heartbeat_s
+                .map(|last| hb_now_s.wrapping_sub(last) >= heartbeat_blink_s)
+                .unwrap_or(true)
+            {
+                let _ = led.set_low();
+                FreeRtos::delay_ms(HEARTBEAT_PULSE_MS);
+                let _ = led.set_high();
+                last_heartbeat_s = Some(hb_now_s);
+            }
+        }
 
         // --- service user input events responsively until the next tick is due ---
         // (so manual speed / all-off act immediately, not after a full tick).

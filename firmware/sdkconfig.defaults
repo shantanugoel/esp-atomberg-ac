@@ -11,9 +11,9 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 # UiTask (2) so UI/buttons can never starve the control loop.
 CONFIG_ESP_MAIN_TASK_PRIORITY=10
 
-# Task Watchdog: ControlTask subscribes and feeds it every tick. A control-loop
-# hang (well under this timeout in normal operation: ~2 s tick, ~20 ms sensor,
-# ~70 ms IR) reboots the board. Panic+reboot on timeout.
+# Task Watchdog: ControlTask subscribes and feeds it every tick. The firmware
+# clamps the configurable control tick below this timeout; a control-loop hang
+# reboots the board. Panic+reboot on timeout.
 CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 CONFIG_ESP_TASK_WDT_PANIC=y
