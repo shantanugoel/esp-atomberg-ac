@@ -1,5 +1,5 @@
 [workspace]
-members = ["control-core", "firmware"]
+members = ["control-core", "firmware", "xtask"]
 default-members = ["control-core"]
 resolver = "2"
 

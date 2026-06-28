@@ -360,7 +360,9 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 ## 10. Step-by-Step Build Plan (concise)
 
 1. **Toolchain:** install `espup` → `espup install`; install/verify `ldproxy`, `espflash`, and
-   `cargo-generate`; `source ~/export-esp.sh`.
+   `cargo-generate`; `source ~/export-esp.sh`. Serial helpers are repo-local Cargo aliases backed
+   by `xtask`: use `cargo monitor-fw` or `cargo flash-monitor-fw` (`ESPFLASH_PORT` overrides the
+   default `/dev/ttyUSB0`).
 2. **Scaffold:** use `cargo generate esp-rs/esp-idf-template cargo` for the chosen Rust `std`/ESP-IDF
    firmware path (chip `esp32`; `esp-generate` is only for the `no_std`/esp-hal variant); add the
    `control-core` crate; set MCU in `.cargo/config.toml`; add `firmware/build.rs` +
