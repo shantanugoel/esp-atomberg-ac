@@ -15,7 +15,7 @@ rustflags = [
 [env]
 MCU = "esp32"
 ESP_IDF_VERSION = "v5.5.3"
-ESP_IDF_SDKCONFIG_DEFAULTS = { value = "../firmware/sdkconfig.defaults", relative = true }
+ESP_IDF_SDKCONFIG_DEFAULTS = { value = "firmware/sdkconfig.defaults", relative = true }
 
 [unstable]
 build-std = ["std", "panic_abort"]

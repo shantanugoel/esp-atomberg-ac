@@ -3,3 +3,6 @@
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# Rust std + formatted logging uses more stack than the C hello-world default.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
