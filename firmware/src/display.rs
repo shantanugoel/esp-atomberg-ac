@@ -20,6 +20,7 @@ use crate::ui::Snapshot;
 pub struct TrendBuffer {
     samples: VecDeque<f32>,
     cap: usize,
+    version: u32,
 }
 
 impl TrendBuffer {
@@ -27,6 +28,7 @@ impl TrendBuffer {
         Self {
             samples: VecDeque::with_capacity(cap),
             cap: cap.max(1),
+            version: 0,
         }
     }
 
@@ -38,78 +40,161 @@ impl TrendBuffer {
             self.samples.pop_front();
         }
         self.samples.push_back(value);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
     }
 }
 
 // Layout (portrait 135x240).
 const W: i32 = 135;
 const CHAR_W: i32 = 6; // FONT_6X10 advance
+const MODE_RECT: Rectangle = Rectangle::new(Point::new(0, 0), Size::new(64, 14));
+const FAULT_RECT: Rectangle = Rectangle::new(Point::new(62, 0), Size::new(38, 14));
+const BAT_RECT: Rectangle = Rectangle::new(Point::new(102, 0), Size::new(33, 14));
+const TEMP_RECT: Rectangle = Rectangle::new(Point::new(0, 16), Size::new(96, 14));
+const RH_RECT: Rectangle = Rectangle::new(Point::new(0, 28), Size::new(96, 14));
+const COMFORT_RECT: Rectangle = Rectangle::new(Point::new(0, 40), Size::new(96, 14));
+const FAN_RECT: Rectangle = Rectangle::new(Point::new(0, 56), Size::new(W as u32, 24));
+const REASON_RECT: Rectangle = Rectangle::new(Point::new(0, 80), Size::new(W as u32, 15));
 const CHART_X: i32 = 3;
 const CHART_Y: i32 = 108;
 const CHART_W: i32 = W - 2 * CHART_X;
 const CHART_H: i32 = 96;
+const CHART_RECT: Rectangle = Rectangle::new(Point::new(0, 104), Size::new(W as u32, 108));
+const FOOTER_RECT: Rectangle = Rectangle::new(Point::new(0, 224), Size::new(W as u32, 16));
 
-/// Clear and redraw the whole dashboard from a snapshot. Returns the target's
-/// error so the caller can fail dark. All drawing goes through a clipped target
-/// so an over-long string can never push an address window past the panel.
-pub fn render<D>(target: &mut D, snap: &Snapshot, trend: &TrendBuffer) -> Result<(), D::Error>
-where
-    D: DrawTarget<Color = Rgb565>,
-{
-    target.clear(Rgb565::BLACK)?;
-    let bounds = target.bounding_box();
-    let mut canvas = target.clipped(&bounds);
-    let t = &mut canvas;
+/// Retained dashboard renderer. It clears the panel once, then redraws only
+/// fixed regions whose displayed text or chart data changed.
+pub struct Dashboard {
+    last: Option<RenderedFields>,
+}
 
-    let small = MonoTextStyle::new(&FONT_6X10, Rgb565::WHITE);
-    let dim = MonoTextStyle::new(&FONT_6X10, Rgb565::CSS_GRAY);
-    let big = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb565::CYAN);
-
-    // Top status strip: mode + fault/SAFE badge (right-aligned by length).
-    let (mode_txt, mode_color) = mode_label(snap.mode);
-    text(
-        t,
-        &format!("ATB {mode_txt}"),
-        3,
-        10,
-        MonoTextStyle::new(&FONT_6X10, mode_color),
-    )?;
-    if snap.fault_count > 0 || snap.mode == Mode::Safe {
-        let badge = format!("FLT{}", snap.fault_count);
-        let x = W - 3 - badge.len() as i32 * CHAR_W;
-        text(
-            t,
-            &badge,
-            x,
-            10,
-            MonoTextStyle::new(&FONT_6X10, Rgb565::RED),
-        )?;
+impl Dashboard {
+    pub fn new() -> Self {
+        Self { last: None }
     }
 
-    // Main numbers.
-    text(t, &opt_num("T", snap.temp_c, "C", 1), 3, 26, small)?;
-    text(t, &opt_num("H", snap.rh_pct, "%", 0), 3, 38, small)?;
-    text(t, &opt_num("C", snap.comfort_c, "", 1), 3, 50, small)?;
+    /// Render current UI state. Returns the target's error so UiTask can drop a
+    /// failed frame without affecting control.
+    pub fn render<D>(
+        &mut self,
+        target: &mut D,
+        snap: &Snapshot,
+        trend: &TrendBuffer,
+        battery_pct: Option<u8>,
+    ) -> Result<(), D::Error>
+    where
+        D: DrawTarget<Color = Rgb565>,
+    {
+        let next = RenderedFields::new(snap, trend.version(), battery_pct);
+        let prev = self.last.as_ref();
+        let full = prev.is_none();
 
-    // Target / assumed fan speed (big).
-    text(t, &format!("FAN {}", speed_label(snap.assumed)), 3, 70, big)?;
+        if full {
+            target.clear(Rgb565::BLACK)?;
+        }
 
-    // Decision reason line.
-    text(t, reason_label(snap.reason), 3, 90, dim)?;
+        let small = MonoTextStyle::new(&FONT_6X10, Rgb565::WHITE);
+        let dim = MonoTextStyle::new(&FONT_6X10, Rgb565::CSS_GRAY);
+        let big = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb565::CYAN);
 
-    // Trend sparkline of recent comfort values.
-    draw_sparkline(t, trend)?;
+        if full || prev.is_none_or(|p| p.mode != next.mode) {
+            let (_, mode_color) = mode_label(snap.mode);
+            draw_text_region(
+                target,
+                MODE_RECT,
+                &next.mode,
+                3,
+                10,
+                MonoTextStyle::new(&FONT_6X10, mode_color),
+            )?;
+        }
+        if full || prev.is_none_or(|p| p.fault != next.fault) {
+            let x = 98 - next.fault.len() as i32 * CHAR_W;
+            draw_text_region(
+                target,
+                FAULT_RECT,
+                &next.fault,
+                x,
+                10,
+                MonoTextStyle::new(&FONT_6X10, Rgb565::RED),
+            )?;
+        }
+        if full || prev.is_none_or(|p| p.battery != next.battery) {
+            draw_text_region(
+                target,
+                BAT_RECT,
+                &next.battery,
+                102,
+                10,
+                MonoTextStyle::new(&FONT_6X10, Rgb565::YELLOW),
+            )?;
+        }
+        if full || prev.is_none_or(|p| p.temp != next.temp) {
+            draw_text_region(target, TEMP_RECT, &next.temp, 3, 26, small)?;
+        }
+        if full || prev.is_none_or(|p| p.rh != next.rh) {
+            draw_text_region(target, RH_RECT, &next.rh, 3, 38, small)?;
+        }
+        if full || prev.is_none_or(|p| p.comfort != next.comfort) {
+            draw_text_region(target, COMFORT_RECT, &next.comfort, 3, 50, small)?;
+        }
+        if full || prev.is_none_or(|p| p.fan != next.fan) {
+            draw_text_region(target, FAN_RECT, &next.fan, 3, 70, big)?;
+        }
+        if full || prev.is_none_or(|p| p.reason != next.reason) {
+            draw_text_region(target, REASON_RECT, &next.reason, 3, 90, dim)?;
+        }
+        if full || prev.is_none_or(|p| p.trend_version != next.trend_version) {
+            draw_chart_region(target, trend)?;
+        }
+        if full || prev.is_none_or(|p| p.footer != next.footer) {
+            draw_text_region(target, FOOTER_RECT, &next.footer, 3, 234, dim)?;
+        }
 
-    // Footer: sensor/IR ages + I²C address.
-    let footer = format!(
-        "{} rd{} ir{}",
-        addr_label(snap.i2c_addr),
-        age_label(snap.sensor_age_s),
-        age_label(snap.ir_age_s),
-    );
-    text(t, &footer, 3, 234, dim)?;
+        self.last = Some(next);
+        Ok(())
+    }
+}
 
-    Ok(())
+#[derive(PartialEq)]
+struct RenderedFields {
+    mode: String,
+    fault: String,
+    battery: String,
+    temp: String,
+    rh: String,
+    comfort: String,
+    fan: String,
+    reason: &'static str,
+    trend_version: u32,
+    footer: String,
+}
+
+impl RenderedFields {
+    fn new(snap: &Snapshot, trend_version: u32, battery_pct: Option<u8>) -> Self {
+        let (mode_txt, _) = mode_label(snap.mode);
+        Self {
+            mode: format!("ATB {mode_txt}"),
+            fault: fault_label(snap.mode, snap.fault_count),
+            battery: battery_label(battery_pct),
+            temp: opt_num("T", snap.temp_c, "C", 1),
+            rh: opt_num("H", snap.rh_pct, "%", 0),
+            comfort: opt_num("C", snap.comfort_c, "", 1),
+            fan: format!("FAN {}", speed_label(snap.assumed)),
+            reason: reason_label(snap.reason),
+            trend_version,
+            footer: format!(
+                "{} rd{} ir{}",
+                addr_label(snap.i2c_addr),
+                age_label(snap.sensor_age_s),
+                age_label(snap.ir_age_s),
+            ),
+        }
+    }
 }
 
 fn draw_sparkline<D>(target: &mut D, trend: &TrendBuffer) -> Result<(), D::Error>
@@ -154,8 +239,18 @@ where
     Ok(())
 }
 
-fn text<D>(
+fn draw_chart_region<D>(target: &mut D, trend: &TrendBuffer) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    target.fill_solid(&CHART_RECT, Rgb565::BLACK)?;
+    let mut area = target.clipped(&CHART_RECT);
+    draw_sparkline(&mut area, trend)
+}
+
+fn draw_text_region<D>(
     target: &mut D,
+    rect: Rectangle,
     s: &str,
     x: i32,
     y: i32,
@@ -164,7 +259,9 @@ fn text<D>(
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    Text::new(s, Point::new(x, y), style).draw(target)?;
+    target.fill_solid(&rect, Rgb565::BLACK)?;
+    let mut area = target.clipped(&rect);
+    Text::new(s, Point::new(x, y), style).draw(&mut area)?;
     Ok(())
 }
 
@@ -186,6 +283,21 @@ fn speed_label(speed: Option<FanSpeed>) -> &'static str {
         Some(FanSpeed::S4) => "S4",
         Some(FanSpeed::S5) => "S5",
         Some(FanSpeed::Boost) => "BST",
+    }
+}
+
+fn fault_label(mode: Mode, fault_count: u8) -> String {
+    if fault_count > 0 || mode == Mode::Safe {
+        format!("FLT{fault_count}")
+    } else {
+        String::new()
+    }
+}
+
+fn battery_label(percent: Option<u8>) -> String {
+    match percent {
+        Some(pct) => format!("B{}%", pct.min(100)),
+        None => "B--%".to_string(),
     }
 }
 

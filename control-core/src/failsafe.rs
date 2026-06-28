@@ -38,22 +38,50 @@ mod tests {
 
     #[test]
     fn accepts_plausible_reading() {
-        assert!(reading_is_valid(Reading { temp_c: 28.0, rh_pct: 55.0 }));
+        assert!(reading_is_valid(Reading {
+            temp_c: 28.0,
+            rh_pct: 55.0
+        }));
     }
 
     #[test]
     fn rejects_nan_and_out_of_range() {
-        assert!(!reading_is_valid(Reading { temp_c: f32::NAN, rh_pct: 50.0 }));
-        assert!(!reading_is_valid(Reading { temp_c: 28.0, rh_pct: f32::INFINITY }));
-        assert!(!reading_is_valid(Reading { temp_c: 200.0, rh_pct: 50.0 }));
-        assert!(!reading_is_valid(Reading { temp_c: 28.0, rh_pct: 150.0 }));
-        assert!(!reading_is_valid(Reading { temp_c: -50.0, rh_pct: 50.0 }));
+        assert!(!reading_is_valid(Reading {
+            temp_c: f32::NAN,
+            rh_pct: 50.0
+        }));
+        assert!(!reading_is_valid(Reading {
+            temp_c: 28.0,
+            rh_pct: f32::INFINITY
+        }));
+        assert!(!reading_is_valid(Reading {
+            temp_c: 200.0,
+            rh_pct: 50.0
+        }));
+        assert!(!reading_is_valid(Reading {
+            temp_c: 28.0,
+            rh_pct: 150.0
+        }));
+        assert!(!reading_is_valid(Reading {
+            temp_c: -50.0,
+            rh_pct: 50.0
+        }));
     }
 
     #[test]
     fn calibrate_offsets_and_clamps() {
-        let cfg = Config { temp_offset_c: -1.5, rh_offset_pct: 10.0, ..Config::default() };
-        let out = calibrate(Reading { temp_c: 28.0, rh_pct: 95.0 }, &cfg);
+        let cfg = Config {
+            temp_offset_c: -1.5,
+            rh_offset_pct: 10.0,
+            ..Config::default()
+        };
+        let out = calibrate(
+            Reading {
+                temp_c: 28.0,
+                rh_pct: 95.0,
+            },
+            &cfg,
+        );
         assert!((out.temp_c - 26.5).abs() < 1e-6);
         // 95 + 10 clamps to 100.
         assert!((out.rh_pct - 100.0).abs() < 1e-6);

@@ -21,7 +21,7 @@ use mipidsi::options::ColorInversion;
 use mipidsi::Builder;
 
 use crate::axp192::Axp192;
-use crate::display::{render, TrendBuffer};
+use crate::display::{Dashboard, TrendBuffer};
 
 /// Latest control state for display/telemetry. All `Copy`, so UiTask can grab a
 /// snapshot under a short lock and render without holding it.
@@ -157,6 +157,7 @@ pub struct DisplayHw<'d> {
 const RENDER_PERIOD_MS: u32 = 1000;
 const TREND_PERIOD_S: u32 = 60; // 1 comfort sample/min -> ~1 h over 60 samples
 const TREND_CAPACITY: usize = 60;
+const BATTERY_PERIOD_S: u32 = 30;
 const BACKLIGHT_PCT: u8 = 80;
 
 /// UiTask entry point: bring up the ST7789 (via AXP192) and render the dashboard
@@ -204,7 +205,10 @@ pub fn run(
     info!("[ui] ST7789 dashboard up");
 
     let mut trend = TrendBuffer::new(TREND_CAPACITY);
+    let mut dashboard = Dashboard::new();
     let mut last_trend_s: Option<u32> = None;
+    let mut last_battery_s: Option<u32> = None;
+    let mut battery_pct: Option<u8> = None;
     let mut backlight_on = false; // panel starts dark (see build_display_hw)
 
     loop {
@@ -230,8 +234,12 @@ pub fn run(
                 backlight_on = want_on;
             }
             if backlight_on {
+                if last_battery_s.is_none_or(|t| now_s.wrapping_sub(t) >= BATTERY_PERIOD_S) {
+                    battery_pct = axp.battery_percent().ok();
+                    last_battery_s = Some(now_s);
+                }
                 // Drawing failures are non-fatal: drop the frame.
-                let _ = render(&mut display, &snap, &trend);
+                let _ = dashboard.render(&mut display, &snap, &trend, battery_pct);
             }
         }
 

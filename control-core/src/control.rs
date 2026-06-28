@@ -6,7 +6,7 @@
 
 use crate::failsafe::{calibrate, reading_is_valid};
 use crate::filter::Ema;
-use crate::model::{Command, Config, FanSpeed, Input, Mode, Reason, Reading};
+use crate::model::{Command, Config, FanSpeed, Input, Mode, Reading, Reason};
 
 /// Comfort-control state machine. Construct with [`Controller::new`], drive with
 /// [`Controller::step`].

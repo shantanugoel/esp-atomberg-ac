@@ -66,7 +66,10 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
     /// Periodic tick. `reading == None` means the sensor read failed this tick.
-    Tick { now_s: u32, reading: Option<Reading> },
+    Tick {
+        now_s: u32,
+        reading: Option<Reading>,
+    },
     /// Enter manual mode at the given speed (starts the override timer).
     SetManual(FanSpeed),
     /// Advance the manual speed one step from the current assumed speed
@@ -168,11 +171,26 @@ impl Default for Config {
                 (32.0, FanSpeed::S5),
             ],
             humidity_bias: [
-                HumidityBiasBand { rh_above_pct: 0.0, bias_c: 0.0 },
-                HumidityBiasBand { rh_above_pct: 55.0, bias_c: 0.5 },
-                HumidityBiasBand { rh_above_pct: 65.0, bias_c: 1.0 },
-                HumidityBiasBand { rh_above_pct: 75.0, bias_c: 1.5 },
-                HumidityBiasBand { rh_above_pct: 85.0, bias_c: 2.0 },
+                HumidityBiasBand {
+                    rh_above_pct: 0.0,
+                    bias_c: 0.0,
+                },
+                HumidityBiasBand {
+                    rh_above_pct: 55.0,
+                    bias_c: 0.5,
+                },
+                HumidityBiasBand {
+                    rh_above_pct: 65.0,
+                    bias_c: 1.0,
+                },
+                HumidityBiasBand {
+                    rh_above_pct: 75.0,
+                    bias_c: 1.5,
+                },
+                HumidityBiasBand {
+                    rh_above_pct: 85.0,
+                    bias_c: 2.0,
+                },
             ],
             humidity_bias_min_temp_c: 26.0,
             hysteresis_c: 0.6,

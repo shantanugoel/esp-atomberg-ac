@@ -15,14 +15,23 @@ fn tick(c: &mut Controller, now: u32, temp: f32, rh: f32, cfg: &Config) -> Comma
     c.step(
         Input::Tick {
             now_s: now,
-            reading: Some(Reading { temp_c: temp, rh_pct: rh }),
+            reading: Some(Reading {
+                temp_c: temp,
+                rh_pct: rh,
+            }),
         },
         cfg,
     )
 }
 
 fn fault(c: &mut Controller, now: u32, cfg: &Config) -> Command {
-    c.step(Input::Tick { now_s: now, reading: None }, cfg)
+    c.step(
+        Input::Tick {
+            now_s: now,
+            reading: None,
+        },
+        cfg,
+    )
 }
 
 /// First auto command for a fresh controller at a given comfort input.
@@ -55,7 +64,10 @@ fn off_unavailable_floors_at_s1() {
 
 #[test]
 fn off_available_maps_cold_to_off() {
-    let cfg = Config { off_available: true, ..instant_cfg() };
+    let cfg = Config {
+        off_available: true,
+        ..instant_cfg()
+    };
     assert_eq!(band(10.0, &cfg), FanSpeed::Off);
 }
 
@@ -101,14 +113,20 @@ fn hysteresis_holds_within_deadband() {
 
 #[test]
 fn hysteresis_no_oscillation_at_boundary() {
-    let cfg = Config { min_dwell_s: 0, ..instant_cfg() };
+    let cfg = Config {
+        min_dwell_s: 0,
+        ..instant_cfg()
+    };
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 27.0, 40.0, &cfg); // -> S2
-    // Hover just above the 28 edge but inside the deadband: must hold S2.
+                                       // Hover just above the 28 edge but inside the deadband: must hold S2.
     assert_eq!(tick(&mut c, 1, 28.2, 40.0, &cfg), Command::None);
     assert_eq!(c.assumed_speed(), Some(FanSpeed::S2));
     // Cross edge + H: step up.
-    assert_eq!(tick(&mut c, 2, 28.7, 40.0, &cfg), Command::SendIr(FanSpeed::S3));
+    assert_eq!(
+        tick(&mut c, 2, 28.7, 40.0, &cfg),
+        Command::SendIr(FanSpeed::S3)
+    );
 }
 
 // --- minimum dwell (PLAN §6) ---
@@ -117,20 +135,29 @@ fn hysteresis_no_oscillation_at_boundary() {
 fn min_dwell_blocks_rapid_changes() {
     let cfg = instant_cfg(); // min_dwell_s = 90 default
     let mut c = Controller::new(&cfg);
-    assert_eq!(tick(&mut c, 0, 27.0, 40.0, &cfg), Command::SendIr(FanSpeed::S2));
+    assert_eq!(
+        tick(&mut c, 0, 27.0, 40.0, &cfg),
+        Command::SendIr(FanSpeed::S2)
+    );
     // 10 s later a higher target is wanted but dwell blocks it.
     assert_eq!(tick(&mut c, 10, 29.0, 40.0, &cfg), Command::None);
     assert_eq!(c.reason(), Reason::Dwell);
     assert_eq!(c.assumed_speed(), Some(FanSpeed::S2));
     // After dwell elapses, the change commits.
-    assert_eq!(tick(&mut c, 100, 29.0, 40.0, &cfg), Command::SendIr(FanSpeed::S3));
+    assert_eq!(
+        tick(&mut c, 100, 29.0, 40.0, &cfg),
+        Command::SendIr(FanSpeed::S3)
+    );
 }
 
 // --- EMA smoothing ---
 
 #[test]
 fn temp_ema_smooths_readings() {
-    let cfg = Config { temp_ema_alpha: 0.2, ..Config::default() };
+    let cfg = Config {
+        temp_ema_alpha: 0.2,
+        ..Config::default()
+    };
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 20.0, 40.0, &cfg);
     assert!((c.filtered_temp_c().unwrap() - 20.0).abs() < 1e-6);
@@ -145,7 +172,10 @@ fn manual_override_then_auto_revert() {
     let cfg = instant_cfg();
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 28.0, 40.0, &cfg); // auto -> S3
-    assert_eq!(c.step(Input::SetManual(FanSpeed::S5), &cfg), Command::SendIr(FanSpeed::S5));
+    assert_eq!(
+        c.step(Input::SetManual(FanSpeed::S5), &cfg),
+        Command::SendIr(FanSpeed::S5)
+    );
     assert_eq!(c.mode(), Mode::Manual);
     // Within the override window, manual holds.
     assert_eq!(tick(&mut c, 100, 24.0, 40.0, &cfg), Command::None);
@@ -173,14 +203,20 @@ fn cycle_manual_advances_from_current_state() {
     let cfg = instant_cfg();
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 30.0, 40.0, &cfg); // auto -> S4
-    // Cycle advances from the controller's own assumed speed (S4 -> S5).
-    assert_eq!(c.step(Input::CycleManual, &cfg), Command::SendIr(FanSpeed::S5));
+                                       // Cycle advances from the controller's own assumed speed (S4 -> S5).
+    assert_eq!(
+        c.step(Input::CycleManual, &cfg),
+        Command::SendIr(FanSpeed::S5)
+    );
     assert_eq!(c.mode(), Mode::Manual);
     // S5 -> Off routes through all-off (power toggle since no discrete OFF).
     assert_eq!(c.step(Input::CycleManual, &cfg), Command::PowerToggle);
     assert_eq!(c.assumed_speed(), Some(FanSpeed::Off));
     // Off -> S1 wraps the cycle.
-    assert_eq!(c.step(Input::CycleManual, &cfg), Command::SendIr(FanSpeed::S1));
+    assert_eq!(
+        c.step(Input::CycleManual, &cfg),
+        Command::SendIr(FanSpeed::S1)
+    );
 }
 
 // --- fault -> SAFE -> safe_speed (PLAN §8) ---
@@ -263,11 +299,17 @@ fn boot_reason_before_any_reading() {
 fn reasserts_absolute_speed_after_interval() {
     let cfg = instant_cfg(); // reassert_interval_s 300
     let mut c = Controller::new(&cfg);
-    assert_eq!(tick(&mut c, 0, 28.0, 40.0, &cfg), Command::SendIr(FanSpeed::S3));
+    assert_eq!(
+        tick(&mut c, 0, 28.0, 40.0, &cfg),
+        Command::SendIr(FanSpeed::S3)
+    );
     // No change before the interval -> no IR.
     assert_eq!(tick(&mut c, 100, 28.0, 40.0, &cfg), Command::None);
     // At the interval, re-assert the same absolute speed.
-    assert_eq!(tick(&mut c, 300, 28.0, 40.0, &cfg), Command::SendIr(FanSpeed::S3));
+    assert_eq!(
+        tick(&mut c, 300, 28.0, 40.0, &cfg),
+        Command::SendIr(FanSpeed::S3)
+    );
     assert_eq!(c.reason(), Reason::Reassert);
 }
 
@@ -275,7 +317,10 @@ fn reasserts_absolute_speed_after_interval() {
 fn boost_is_never_reasserted() {
     let cfg = instant_cfg();
     let mut c = Controller::new(&cfg);
-    assert_eq!(tick(&mut c, 0, 35.0, 40.0, &cfg), Command::SendIr(FanSpeed::Boost));
+    assert_eq!(
+        tick(&mut c, 0, 35.0, 40.0, &cfg),
+        Command::SendIr(FanSpeed::Boost)
+    );
     // Even past the re-assert interval, Boost (non-idempotent) is not re-sent.
     assert_eq!(tick(&mut c, 600, 35.0, 40.0, &cfg), Command::None);
     assert_eq!(c.assumed_speed(), Some(FanSpeed::Boost));
@@ -288,7 +333,7 @@ fn all_off_toggles_then_guards_against_re_toggle() {
     let cfg = instant_cfg(); // off_available = false -> power toggle path
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 30.0, 40.0, &cfg); // fan on at S4
-    // First all-off: believe fan is on -> send a power toggle to turn it off.
+                                       // First all-off: believe fan is on -> send a power toggle to turn it off.
     assert_eq!(c.step(Input::AllOff, &cfg), Command::PowerToggle);
     assert_eq!(c.assumed_speed(), Some(FanSpeed::Off));
     // Second all-off: already off -> do NOT toggle (would turn it back on).
@@ -297,7 +342,10 @@ fn all_off_toggles_then_guards_against_re_toggle() {
 
 #[test]
 fn all_off_uses_discrete_off_when_available() {
-    let cfg = Config { off_available: true, ..instant_cfg() };
+    let cfg = Config {
+        off_available: true,
+        ..instant_cfg()
+    };
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 30.0, 40.0, &cfg);
     assert_eq!(c.step(Input::AllOff, &cfg), Command::SendIr(FanSpeed::Off));
@@ -334,8 +382,11 @@ fn manual_off_toggles_when_fan_believed_on() {
     let cfg = instant_cfg();
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 30.0, 40.0, &cfg); // fan on at S4
-    // Now manual-off has a known on-state -> state-tracked power toggle.
-    assert_eq!(c.step(Input::SetManual(FanSpeed::Off), &cfg), Command::PowerToggle);
+                                       // Now manual-off has a known on-state -> state-tracked power toggle.
+    assert_eq!(
+        c.step(Input::SetManual(FanSpeed::Off), &cfg),
+        Command::PowerToggle
+    );
     assert_eq!(c.assumed_speed(), Some(FanSpeed::Off));
     assert_eq!(c.mode(), Mode::Manual);
 }
@@ -367,12 +418,19 @@ fn manual_sensor_loss_enters_safe_after_threshold() {
 
 #[test]
 fn sanitize_coerces_unsafe_safe_speed_to_s1() {
-    let mut cfg = Config { safe_speed: FanSpeed::Boost, ..Config::default() };
+    let mut cfg = Config {
+        safe_speed: FanSpeed::Boost,
+        ..Config::default()
+    };
     cfg.sanitize();
     assert_eq!(cfg.safe_speed, FanSpeed::S1);
 
     // Off as safe_speed is invalid without a discrete OFF code.
-    let mut cfg2 = Config { safe_speed: FanSpeed::Off, off_available: false, ..Config::default() };
+    let mut cfg2 = Config {
+        safe_speed: FanSpeed::Off,
+        off_available: false,
+        ..Config::default()
+    };
     cfg2.sanitize();
     assert_eq!(cfg2.safe_speed, FanSpeed::S1);
 }
@@ -388,7 +446,10 @@ fn sanitize_clamps_calibration_offsets() {
     assert_eq!(cfg.temp_offset_c, 10.0);
     assert_eq!(cfg.rh_offset_pct, -20.0);
 
-    let mut nan_cfg = Config { temp_offset_c: f32::NAN, ..Config::default() };
+    let mut nan_cfg = Config {
+        temp_offset_c: f32::NAN,
+        ..Config::default()
+    };
     nan_cfg.sanitize();
     assert_eq!(nan_cfg.temp_offset_c, 0.0);
 }
@@ -397,7 +458,12 @@ fn sanitize_clamps_calibration_offsets() {
 fn safe_fallback_never_emits_boost_even_if_misconfigured() {
     // Unsanitized config with safe_speed=Boost: tick_safe must still emit a low
     // absolute speed, never Boost.
-    let cfg = Config { safe_speed: FanSpeed::Boost, temp_ema_alpha: 1.0, rh_ema_alpha: 1.0, ..Config::default() };
+    let cfg = Config {
+        safe_speed: FanSpeed::Boost,
+        temp_ema_alpha: 1.0,
+        rh_ema_alpha: 1.0,
+        ..Config::default()
+    };
     let mut c = Controller::new(&cfg);
     tick(&mut c, 0, 30.0, 40.0, &cfg);
     for now in 1..=5 {
