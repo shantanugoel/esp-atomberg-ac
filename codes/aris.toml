@@ -1,0 +1,89 @@
+# Captured/seeded NEC IR frames for the Atomberg Aris ceiling fan.
+#
+# AGENTS.md rule: store RAW 32-bit frames and DO NOT assume the
+# addr/~addr/cmd/~cmd complement layout. These Aris frames are EXTENDED NEC:
+# the 16-bit address (0x00, 0xF3 on air) is NOT a complement pair, while the
+# command byte does carry an 8-bit complement. Storing the raw frame is what
+# makes that distinction safe.
+#
+# Transmit convention (verified by decoding the irplus WINLIRC_RAW capture and
+# cross-checking the source README hex): take `raw32` and shift it out
+# LSB-FIRST (bit 0 first) across all 32 bits, each bit = bit_mark + space, then
+# a trailer mark. That reproduces the captured waveform exactly. Example: power
+# 0x6E91F300 -> on-air bytes 0x00, 0xF3, 0x91, 0x6E (cmd 0x91, ~cmd 0x6E).
+#
+# Encoder rule (do this literally): for i in 0..32, transmit bit
+# ((raw32 >> i) & 1). Do NOT reconstruct the frame from address/command fields
+# or feed it through a canned NEC helper that inserts ~addr — this is EXTENDED
+# NEC, so an 8-bit addr/~addr layout would corrupt the address half.
+
+[meta]
+model = "Atomberg Aris"
+# Fill the exact revision from the unit's label when bench-verifying.
+revision = "unknown"
+source_url = "https://github.com/Mobasheera/Atomberg-BLDC-IR-Remote"
+source_ref = "README.md 'Verified NEC Commands' + remote-configs/Atomberg_Fan.irplus"
+initial_reference = "https://glenzac.wordpress.com/2020/03/25/atomberg-gorilla-efficio-bldc-fan-ir-remote-codes/"
+capture_tool = "irplus WINLIRC_RAW export, decoded and cross-checked against the README hex"
+# Seeded from public data; NOT yet verified on this physical Aris. Flip to true
+# only after a TSOP1738/VS1838B timing check AND a scope/logic-analyzer carrier
+# check on THIS unit. The M5StickC has no IR receiver, so capture needs the TSOP.
+verified_on_this_unit = false
+# The source author's personally-tested fan was an Erica Meta, NOT an Aris; the
+# Aris is listed as command-set compatible but remains unverified here.
+verified_hardware_in_source = "Atomberg Erica Meta"
+
+[protocol]
+name = "NEC"            # extended NEC (16-bit address + command/complement)
+carrier_hz = 38000
+carrier_duty_percent = 33 # implementation default (~1/3); not captured from source
+bit_order = "lsb_first" # shift raw32 out bit 0 first, 32 bits total
+data_bits = 32
+address = 0xF300        # extended 16-bit address (on air: low=0x00, high=0xF3)
+# NEC timing in microseconds, from the irplus capture / source README.
+header_mark_us = 9000
+header_space_us = 4500
+bit_mark_us = 560
+zero_space_us = 560
+one_space_us = 1690
+trailer_mark_us = 560
+# Repeat behaviour from the irplus capture: one full frame per button press, no
+# NEC repeat (0xFFFFFFFF) frames. repeat_gap_us only matters if repeats are added.
+repeat_count = 0
+repeat_gap_us = 40000
+
+[semantics]
+# Drives the open-loop re-assert policy (PLAN §5/§8): only idempotent absolute
+# speeds may be periodically re-asserted; a toggle must never be auto-resent.
+power = "toggle"             # single Power button toggles ON/OFF (NOT discrete)
+discrete_off = false         # no verified discrete OFF code -> S1 stays the auto floor
+speeds_absolute = true       # speed 1-5 are absolute commands (ASSUMED; verify on unit)
+speeds_wake_from_off = true  # a speed press wakes the fan from OFF (ASSUMED; verify)
+boost = true
+# Machine-readable safety contract for the actuator layer. Only these frames are
+# idempotent and safe to periodically re-assert; everything else (power/timer/
+# sleep/boost) must be sent only on explicit, state-tracked intent.
+auto_floor = "speed1"
+auto_reassertable = ["speed1", "speed2", "speed3", "speed4", "speed5"]
+boost_reassertable = false   # boost is not covered by the absolute-speed guarantee
+
+# Control-relevant raw frames (README hex). Power is a TOGGLE and must never be
+# auto re-asserted. There is intentionally no `off` key: OFF is unavailable until
+# a discrete OFF code is captured and verified on this unit.
+[frames]
+power = 0x6E91F300
+speed1 = 0x748BF300
+speed2 = 0x6F90F300
+speed3 = 0x758AF300
+speed4 = 0x6C93F300
+speed5 = 0x7788F300
+boost = 0x708FF300
+timer = 0x6996F300
+sleep = 0x718EF300
+
+# Undocumented LED/diagnostic frames the source author found but did not fully
+# validate. Reference only; never used by the control path.
+[frames_unverified_extra]
+led_1 = 0x7A85F300
+led_2 = 0x7986F300
+led_6 = 0x738CF300

@@ -37,7 +37,9 @@ touching AC mains.
 ## Hardware assumptions (verify before relying)
 - Built-in IR LED = **GPIO9** (RMT TX, 38 kHz). **Board-specific:** G9 is in the ESP32 flash-pin
   range (6–11) and is only usable because M5 wired it on the PICO-D4 — keep flash mode **DIO**, don't
-  reuse this pin assumption on other ESP32 boards. **GPIO26 is sensor SDA in the current build**, so
+  reuse this pin assumption on other ESP32 boards. The LED is **active-low** (GPIO low = LED on, idle
+  high = LED off), so the IR driver sets RMT `invert_out: true` and keeps logical marks high — don't
+  "simplify" that away. **GPIO26 is sensor SDA in the current build**, so
   do not use it for an external IR booster unless the sensor is moved; choose another verified
   output-capable exposed pin or move the sensor back to GPIO32/GPIO33 first.
 - Sensor I²C actual build wiring on the side header: **SDA=GPIO26, SCL=GPIO0**, SHT3x addr

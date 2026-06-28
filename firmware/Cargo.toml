@@ -15,9 +15,11 @@ harness = false
 [dependencies]
 anyhow.workspace = true
 control-core = { path = "../control-core" }
+embedded-graphics = "=0.8.2"
 esp-idf-hal.workspace = true
 esp-idf-svc.workspace = true
 log.workspace = true
+mipidsi = "=0.10.0"
 
 [build-dependencies]
 embuild.workspace = true
