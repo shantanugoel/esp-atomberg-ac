@@ -154,7 +154,7 @@ pub struct DisplayHw<'d> {
     pub wake_seconds: u32,
 }
 
-const RENDER_PERIOD_MS: u32 = 300;
+const RENDER_PERIOD_MS: u32 = 1000;
 const TREND_PERIOD_S: u32 = 60; // 1 comfort sample/min -> ~1 h over 60 samples
 const TREND_CAPACITY: usize = 60;
 const BACKLIGHT_PCT: u8 = 80;

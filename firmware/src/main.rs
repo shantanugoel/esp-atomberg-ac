@@ -149,7 +149,7 @@ fn main() -> anyhow::Result<()> {
             let ui_wake = wake.clone();
             let ui_ready_w = ui_ready.clone();
             // UI is non-critical: a spawn failure must not stop ControlTask.
-            if let Err(e) = spawn_task(c"atb-ui", 16384, 2, move || {
+            if let Err(e) = spawn_task(c"atb-ui", 32768, 2, move || {
                 ui::run(ui_snapshot, ui_wake, ui_ready_w, display_hw);
             }) {
                 warn!("UI task spawn failed ({e}); running headless");

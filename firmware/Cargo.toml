@@ -19,7 +19,7 @@ embedded-graphics = "=0.8.2"
 esp-idf-hal.workspace = true
 esp-idf-svc.workspace = true
 log.workspace = true
-mipidsi = "=0.10.0"
+mipidsi = { version = "=0.10.0", default-features = false }
 
 [build-dependencies]
 embuild.workspace = true

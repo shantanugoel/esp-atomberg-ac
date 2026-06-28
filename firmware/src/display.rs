@@ -9,7 +9,7 @@ use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_9X15_BOLD};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle};
+use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::text::Text;
 
 use control_core::{FanSpeed, Mode, Reason};
@@ -116,13 +116,16 @@ fn draw_sparkline<D>(target: &mut D, trend: &TrendBuffer) -> Result<(), D::Error
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    // Baseline.
-    Line::new(
-        Point::new(CHART_X, CHART_Y + CHART_H),
-        Point::new(CHART_X + CHART_W, CHART_Y + CHART_H),
-    )
-    .into_styled(PrimitiveStyle::with_stroke(Rgb565::CSS_DARK_SLATE_GRAY, 1))
-    .draw(target)?;
+    // Use rectangular fills instead of primitive lines. mipidsi's default batch
+    // renderer has proven fragile on this ESP-IDF SPI path, and fill_solid maps
+    // to bounded address-window writes.
+    target.fill_solid(
+        &Rectangle::new(
+            Point::new(CHART_X, CHART_Y + CHART_H),
+            Size::new(CHART_W as u32, 1),
+        ),
+        Rgb565::CSS_DARK_SLATE_GRAY,
+    )?;
 
     let n = trend.samples.len();
     if n < 2 {
@@ -137,7 +140,6 @@ where
     // Avoid divide-by-zero on a flat trend.
     let span = if (hi - lo).abs() < 0.5 { 0.5 } else { hi - lo };
 
-    let style = PrimitiveStyle::with_stroke(Rgb565::CYAN, 1);
     let to_point = |i: usize, v: f32| -> Point {
         let x = CHART_X + (i as i32) * (CHART_W - 1) / (n as i32 - 1);
         let frac = ((v - lo) / span).clamp(0.0, 1.0);
@@ -145,13 +147,9 @@ where
         Point::new(x, y)
     };
 
-    let mut prev: Option<Point> = None;
     for (i, &v) in trend.samples.iter().enumerate() {
         let p = to_point(i, v);
-        if let Some(prev) = prev {
-            Line::new(prev, p).into_styled(style).draw(target)?;
-        }
-        prev = Some(p);
+        target.fill_solid(&Rectangle::new(p, Size::new(2, 2)), Rgb565::CYAN)?;
     }
     Ok(())
 }
