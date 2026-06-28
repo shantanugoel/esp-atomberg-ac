@@ -1,11 +1,13 @@
 [alias]
 build-fw = "build -p firmware --target xtensa-esp32-espidf"
 flash-fw = "run -p firmware --target xtensa-esp32-espidf"
+flash-monitor-fw = "!cargo build-fw && espflash flash --port /dev/ttyUSB0 --baud 1500000 --monitor-baud 115200 --monitor target/xtensa-esp32-espidf/debug/esp-atomberg-ac"
+monitor-fw = "!espflash monitor --port /dev/ttyUSB0 --monitor-baud 115200 --elf target/xtensa-esp32-espidf/debug/esp-atomberg-ac"
 test-core = "test -p control-core"
 
 [target.xtensa-esp32-espidf]
 linker = "ldproxy"
-runner = "espflash flash --monitor"
+runner = "espflash flash --port /dev/ttyUSB0 --baud 1500000"
 rustflags = [
   "--cfg",
   "espidf_time64",
