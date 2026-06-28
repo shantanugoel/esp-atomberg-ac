@@ -353,10 +353,12 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 
 ## 10. Step-by-Step Build Plan (concise)
 
-1. **Toolchain:** install `espup` → `espup install`; `cargo install ldproxy espflash cargo-generate`;
-   `source ~/export-esp.sh`.
-2. **Scaffold:** `cargo generate esp-rs/esp-idf-template` (chip `esp32`); add the `control-core`
-   crate; set MCU in `.cargo/config.toml`; add `firmware/build.rs` + `firmware/build-config.toml`.
+1. **Toolchain:** install `espup` → `espup install`; install/verify `ldproxy`, `espflash`, and
+   `cargo-generate`; `source ~/export-esp.sh`.
+2. **Scaffold:** use `cargo generate esp-rs/esp-idf-template cargo` for the chosen Rust `std`/ESP-IDF
+   firmware path (chip `esp32`; `esp-generate` is only for the `no_std`/esp-hal variant); add the
+   `control-core` crate; set MCU in `.cargo/config.toml`; add `firmware/build.rs` +
+   `firmware/build-config.toml`.
 3. **Blink/log:** flash a hello-world (`espflash`) to confirm board + toolchain.
 4. **Sensor:** bring up I²C on GPIO26/GPIO0 + SHT30; scan `0x44`/`0x45`; print temperature + RH;
    add separate EMA filters.
