@@ -164,8 +164,20 @@ const BACKLIGHT_PCT: u8 = 80;
 /// continues without drawing — control is never affected. `ui_ready` is set true
 /// only once the panel is actually live, so InputTask never consumes a Button A
 /// press for "wake" when there is no usable dashboard.
-pub fn run(snapshot: SharedSnapshot, wake: WakeSignal, ui_ready: Arc<AtomicBool>, hw: DisplayHw<'static>) {
-    let DisplayHw { mut axp, spi, dc, rst, power_mode, wake_seconds } = hw;
+pub fn run(
+    snapshot: SharedSnapshot,
+    wake: WakeSignal,
+    ui_ready: Arc<AtomicBool>,
+    hw: DisplayHw<'static>,
+) {
+    let DisplayHw {
+        mut axp,
+        spi,
+        dc,
+        rst,
+        power_mode,
+        wake_seconds,
+    } = hw;
     let _ = axp.set_brightness(BACKLIGHT_PCT);
 
     // SPI batch buffer for mipidsi; lives for the whole task.

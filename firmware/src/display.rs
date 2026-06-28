@@ -24,7 +24,10 @@ pub struct TrendBuffer {
 
 impl TrendBuffer {
     pub fn new(cap: usize) -> Self {
-        Self { samples: VecDeque::with_capacity(cap), cap: cap.max(1) }
+        Self {
+            samples: VecDeque::with_capacity(cap),
+            cap: cap.max(1),
+        }
     }
 
     pub fn push(&mut self, value: f32) {
@@ -64,11 +67,23 @@ where
 
     // Top status strip: mode + fault/SAFE badge (right-aligned by length).
     let (mode_txt, mode_color) = mode_label(snap.mode);
-    text(t, &format!("ATB {mode_txt}"), 3, 10, MonoTextStyle::new(&FONT_6X10, mode_color))?;
+    text(
+        t,
+        &format!("ATB {mode_txt}"),
+        3,
+        10,
+        MonoTextStyle::new(&FONT_6X10, mode_color),
+    )?;
     if snap.fault_count > 0 || snap.mode == Mode::Safe {
         let badge = format!("FLT{}", snap.fault_count);
         let x = W - 3 - badge.len() as i32 * CHAR_W;
-        text(t, &badge, x, 10, MonoTextStyle::new(&FONT_6X10, Rgb565::RED))?;
+        text(
+            t,
+            &badge,
+            x,
+            10,
+            MonoTextStyle::new(&FONT_6X10, Rgb565::RED),
+        )?;
     }
 
     // Main numbers.
@@ -141,7 +156,13 @@ where
     Ok(())
 }
 
-fn text<D>(target: &mut D, s: &str, x: i32, y: i32, style: MonoTextStyle<'_, Rgb565>) -> Result<(), D::Error>
+fn text<D>(
+    target: &mut D,
+    s: &str,
+    x: i32,
+    y: i32,
+    style: MonoTextStyle<'_, Rgb565>,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = Rgb565>,
 {

@@ -41,7 +41,7 @@ const CMD_MEASURE_HIGH: [u8; 2] = [0x24, 0x00];
 // per control tick, so a short CPU busy-wait is acceptable.
 const SOFT_RESET_DELAY_US: u32 = 2_000; // datasheet soft-reset settle ≤1.5 ms; round up.
 const MEASURE_DELAY_US: u32 = 18_000; // high-repeatability conversion ≤15.5 ms; margin added.
-// Address probes attempted before declaring the sensor missing.
+                                      // Address probes attempted before declaring the sensor missing.
 const PROBE_ATTEMPTS: u32 = 3;
 
 /// Errors a sensor transaction can produce.

@@ -53,7 +53,11 @@ struct Debouncer {
 
 impl Debouncer {
     fn new() -> Self {
-        Self { stable: false, candidate: false, count: 0 }
+        Self {
+            stable: false,
+            candidate: false,
+            count: 0,
+        }
     }
 
     /// Feed a raw level; `Some(true)` on a debounced press edge, `Some(false)`

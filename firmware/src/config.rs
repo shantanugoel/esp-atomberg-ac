@@ -54,7 +54,11 @@ impl Store {
             None => (Mode::Auto, FanSpeed::AUTO_FLOOR),
         };
 
-        Persisted { config: base, last_mode, last_speed }
+        Persisted {
+            config: base,
+            last_mode,
+            last_speed,
+        }
     }
 
     /// Persist the user's mode/speed in a single packed write (call only on user

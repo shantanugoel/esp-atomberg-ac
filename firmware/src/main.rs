@@ -8,8 +8,8 @@
 
 use core::ptr;
 use std::ffi::CStr;
-use std::sync::mpsc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,12 +19,14 @@ use esp_idf_hal::delay::FreeRtos;
 use esp_idf_hal::gpio::{AnyIOPin, InputPin, Level, OutputPin, PinDriver, Pull};
 use esp_idf_hal::i2c::{config::Config as I2cConfig, I2cDriver, I2C1};
 use esp_idf_hal::peripherals::Peripherals;
-use esp_idf_hal::spi::{config::Config as SpiConfig, config::MODE_3, SpiDeviceDriver, SpiDriverConfig, SPI2};
+use esp_idf_hal::spi::{
+    config::Config as SpiConfig, config::MODE_3, SpiDeviceDriver, SpiDriverConfig, SPI2,
+};
 use esp_idf_hal::task::thread::ThreadSpawnConfiguration;
 use esp_idf_hal::units::Hertz;
+use esp_idf_svc::log::EspLogger;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{self, esp, esp_task_wdt_add, esp_task_wdt_reset, esp_timer_get_time};
-use esp_idf_svc::log::EspLogger;
 use log::{info, warn};
 
 mod axp192;
@@ -47,6 +49,10 @@ const UI_WAKE_CONSUMES_SHORT_PRESS: &str = env!("ATOMBERG_UI_WAKE_CONSUMES_SHORT
 
 // Side-header I²C wiring (PLAN §4). 100 kHz keeps a long sensor cable robust.
 const I2C_BAUD_HZ: u32 = 100_000;
+// The ESP32 SPI master path used by esp-idf-hal 0.46.2 rejects this display bus
+// above ~26.6 MHz. Keep the ST7789 clock comfortably below that so display init
+// cannot abort the boot path before ControlTask starts.
+const DISPLAY_SPI_BAUD_HZ: u32 = 20_000_000;
 
 fn main() -> anyhow::Result<()> {
     sys::link_patches();
@@ -201,7 +207,16 @@ fn main() -> anyhow::Result<()> {
         if actuate(&mut ir, cmd) {
             last_ir_s = Some(now_s);
         }
-        publish(&snapshot, &controller, now_s, last_sensor_ok_s, last_ir_s, i2c_addr, last_user_mode, last_user_speed);
+        publish(
+            &snapshot,
+            &controller,
+            now_s,
+            last_sensor_ok_s,
+            last_ir_s,
+            i2c_addr,
+            last_user_mode,
+            last_user_speed,
+        );
 
         // Feed the watchdog and blink the heartbeat once per tick.
         unsafe { esp_task_wdt_reset() };
@@ -229,8 +244,22 @@ fn main() -> anyhow::Result<()> {
                         // off (which would suppress an all-off retry).
                         controller.revert_assumed(prev_assumed);
                     }
-                    persist_user_choice(&mut store, &controller, &mut last_user_mode, &mut last_user_speed);
-                    publish(&snapshot, &controller, ev_now, last_sensor_ok_s, last_ir_s, i2c_addr, last_user_mode, last_user_speed);
+                    persist_user_choice(
+                        &mut store,
+                        &controller,
+                        &mut last_user_mode,
+                        &mut last_user_speed,
+                    );
+                    publish(
+                        &snapshot,
+                        &controller,
+                        ev_now,
+                        last_sensor_ok_s,
+                        last_ir_s,
+                        i2c_addr,
+                        last_user_mode,
+                        last_user_speed,
+                    );
                     unsafe { esp_task_wdt_reset() };
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
@@ -347,7 +376,9 @@ fn build_display_hw(
         None::<AnyIOPin>,
         Some(cs),
         &SpiDriverConfig::new(),
-        &SpiConfig::new().baudrate(Hertz(40_000_000)).data_mode(MODE_3),
+        &SpiConfig::new()
+            .baudrate(Hertz(DISPLAY_SPI_BAUD_HZ))
+            .data_mode(MODE_3),
     )?;
     Ok(DisplayHw {
         axp,
