@@ -16,7 +16,7 @@ touch AC mains wiring or open the fan.
 | **Why IR (not Wi-Fi)** | User's Aris supports both; IR is simpler, fully local, and the chosen primary path. Wi-Fi is **optional telemetry only**. |
 | **Language / framework** | **Rust on ESP-IDF (`std`)** — `esp-idf-hal` + `esp-idf-svc`. Honors the "Rust-first" preference *and* is practical because it rides the mature ESP-IDF C SDK for RMT(IR)/I²C/Wi-Fi. |
 | **Fallback ladder** | Rust(std) → **PlatformIO `framework=espidf`** → **native ESP-IDF (C)**. Never Arduino. |
-| **Sensor** | **SHT30 GY-SHT30-D** now chosen (SHT31 remains compatible). Use Grove I²C pins (GPIO32 SDA / GPIO33 SCL), on a short cable away from the device to avoid self-heating. Power from **3V3**, not the Grove 5 V rail. |
+| **Sensor** | **SHT30 GY-SHT30-D** now chosen (SHT31 remains compatible). Actual wiring uses side-header I²C pins **GPIO26 SDA / GPIO0 SCL**, on a cable away from the device to avoid self-heating. Power from **3V3**. |
 | **Connectivity** | Standalone by default. **If** Wi-Fi creds are provisioned → enable NTP + telemetry (MQTT/Home Assistant, optional on-device web chart). Network failure must **never** affect fan control. |
 | **Safety-critical core** | Sensor→temp/RH filter→comfort-index hysteresis state machine→IR is a self-contained, host-unit-tested loop. Independent of, and unblocked by, networking. |
 
@@ -88,8 +88,8 @@ User already owns the M5StickC Plus 1.1, so that's a flash target, not a purchas
 |---|---|---|---|---|
 | 1 | **M5StickC Plus 1.1** *(owned)* | MCU + built-in IR LED (G9) + LCD + buttons + buzzer | — | Robu, Robocraze, SilverlineEdge |
 | 2 | **SHT30 GY-SHT30-D I²C module** *(owned; Robu unwelded board)*, or SHT31 equivalent — **must be 3.3 V-safe on SDA/SCL** (no 5 V-referenced pull-ups) | Room temp + humidity (about ±0.3 °C, ±2–3% RH class) | ₹150–₹700 | Robu, Robocraze, Quartz, Evelta |
-| 3 | **Grove–HY2.0 4-pin cable** (or DuPont jumpers) | Connect sensor to Grove port; lets sensor sit away from device | ₹40–₹120 | Robu, Robocraze |
-| 4 | **External IR booster** *(expect to need this for ceiling reach)*: 5 mm 940 nm IR LED + NPN (2N2222/BC547, low-side) + **1 kΩ base** & ~33–100 Ω LED series resistor on G26 (or a logic-level MOSFET, e.g. 2N7002/AO3400, for higher LED current) | Stronger, aimable IR than the onboard LED | ₹30–₹80 | any local electronics shop / Robu |
+| 3 | **DuPont/header wires** for the StickC side header *(GND, 3V3, G26, G0)*; Grove cable is optional only if reverting to GPIO32/GPIO33 | Connect sensor away from device | ₹40–₹120 | Robu, local |
+| 4 | **External IR booster** *(expect to need this for ceiling reach)*: 5 mm 940 nm IR LED + NPN (2N2222/BC547, low-side) + **1 kΩ base** & ~33–100 Ω LED series resistor (or a logic-level MOSFET, e.g. 2N7002/AO3400, for higher LED current) | Stronger, aimable IR than the onboard LED | ₹30–₹80 | any local electronics shop / Robu |
 | 5 | **IR receiver for capture/verify** *(bench only)*: TSOP1738 / VS1838B (38 kHz) | Capture & confirm the Aris NEC codes (StickC has **no** IR receiver) | ₹20–₹60 | Robu, Robocraze |
 | 6 | Small enclosure / mount + USB-C 5 V supply (always-on) | Permanent install near the fan with line-of-sight | ₹100–₹400 | local / Amazon.in |
 
@@ -108,26 +108,31 @@ M5StickC Plus 1.1                         Notes
 GPIO9  ── (internal IR LED)               Onboard IR TX via RMT — no wiring. NOTE: G9 is in the
                                           ESP32 flash-pin range (6–11); it works ONLY because M5
                                           wired it on the PICO-D4. Keep flash mode = DIO. Don't
-                                          generalize to other ESP32 boards; use G26 IR if G9
-                                          causes boot/flash trouble.
-GPIO32 ── SDA ─┐                          Grove pinout: red=5V, black=GND, yellow=G32, white=G33
-GPIO33 ── SCL ─┤  SHT30 GY-SHT30-D        ⚠ Power the sensor from 3V3, NOT the Grove 5 V red wire.
+                                          generalize to other ESP32 boards. GPIO26 is sensor SDA
+                                          in the current build, so don't use it for IR now.
+GPIO26 ── SDA ─┐                          Actual side-header wiring.
+GPIO0  ── SCL ─┤  SHT30 GY-SHT30-D        GPIO0 is a boot-strapping pin and onboard mic CLK:
+                                          SCL must idle high during reset; don't use the mic.
 3V3 ───── VIN ─┤                          ESP32 GPIOs are NOT 5 V-tolerant. I²C addr 0x44/0x45.
 GND ───── GND ─┘                          Pull-ups (4.7 kΩ) MUST go to 3.3 V, never 5 V. Reject any
                                           module whose SDA/SCL are pulled up to a 5 V VIN.
+GPIO32 ── SDA ─┐                          Grove fallback only: black=GND, red=5V, yellow=G32,
+GPIO33 ── SCL ─┘                          white=G33. Do not power the sensor from the red 5 V wire.
 GPIO37 ── Button A (front)                Manual override / mode (input-only pin)
 GPIO39 ── Button B (side)                 Cycle manual speed (input-only pin)
 
 Optional external IR booster (low-side NPN; IR LED on the high side):
   5V ── 33–100Ω ── [IR LED] ── NPN collector ;  NPN emitter ── GND
-  GPIO26 ── 1kΩ ── NPN base   (optional 100kΩ base→GND pulldown)
+  Do NOT use GPIO26 while it is sensor SDA. Use built-in GPIO9 first; if an external booster is
+  required, either move the sensor back to GPIO32/GPIO33 or choose another verified output-capable
+  exposed pin for the booster.
   (or drive the LED with a logic-level MOSFET for higher current)
 ```
 
-> **Before powering the sensor, confirm the Grove rail (5 V) and how your module references its I²C
-> pull-ups** — a module that accepts 5 V on VIN may still pull SDA/SCL to VIN and damage the ESP32.
-> When in doubt, power from 3V3 and add your own 3.3 V pull-ups. With a meter, idle SDA/SCL should be
-> about 3.3 V, not 5 V. Place the SHT30 on the cable a few cm from the StickC body — the AXP192/ESP32
+> **Before relying on this wiring, check SDA/SCL idle levels with a meter** — both should be about
+> 3.3 V, not 5 V. Because GPIO0 is a boot strap, SCL must not be held low while the StickC resets or
+> it may enter flashing/download mode. If that happens, move SCL to GPIO33/Grove or another verified
+> non-strapping I²C pin. Place the SHT30 on the cable a few cm from the StickC body — the AXP192/ESP32
 > self-heat and will bias an on-body reading high (see §9 Calibration).
 
 ---
@@ -150,10 +155,12 @@ esp-atomberg-ac/
 │  ├─ src/main.rs             # task wiring, peripheral init, watchdog
 │  ├─ src/ir.rs               # NEC encoder + RMT TX driver  (Aris code table)
 │  ├─ src/sensor.rs           # SHT3x driver wrapper
-│  ├─ src/ui.rs               # LCD status + LED + buzzer
+│  ├─ src/ui.rs               # LCD dashboard + LED + buzzer
 │  ├─ src/input.rs            # button debounce → events
 │  ├─ src/config.rs           # NVS load/save (thresholds, offset, mode)
 │  └─ src/net.rs              # OPTIONAL: Wi-Fi, SNTP, MQTT/HTTP telemetry
+├─ firmware/build.rs          # validates build-time UI/pin options from firmware/build-config.toml
+├─ firmware/build-config.toml # non-secret compile-time defaults (display power mode, UI timings)
 ├─ codes/aris.toml            # captured NEC codes for THIS Aris unit (documented, versioned)
 ├─ cfg.toml                   # Wi-Fi/MQTT secrets — **git-ignored**, never committed
 └─ .gitignore                 # ignores cfg.toml, /target, *.bin
@@ -164,7 +171,7 @@ esp-atomberg-ac/
 |---|---|---|---|
 | **ControlTask** | high | 1–5 s tick | read temp+RH sensor → `control::step()` → enqueue IR command → periodic re-assert; feeds the **watchdog** |
 | **InputTask** | med | event | debounce buttons → Mode/Override/Speed events into control |
-| **UiTask** | low | ~5 Hz | render temp, RH, comfort value, speed, mode, Wi-Fi/error state on LCD + status LED |
+| **UiTask** | low | ~5 Hz | render LCD dashboard/sparkline from latest snapshots + status LED |
 | **NetTask** *(opt)* | low | as needed | **only if Wi-Fi provisioned**: connect, SNTP, publish telemetry (MQTT/Home Assistant) + optional web chart. Failures logged, **never** block control |
 
 ### Cross-cutting
@@ -178,6 +185,53 @@ esp-atomberg-ac/
   writes** — do *not* persist every automatic speed change (flash wear); persist config/manual-mode
   changes and occasional snapshots only.
 - **Secrets** (`cfg.toml`/NVS provisioning) are git-ignored; never commit Wi-Fi/MQTT credentials.
+- **Build-time config:** non-secret firmware defaults live in `firmware/build-config.toml` and are
+  validated by `firmware/build.rs`. Use it for compile-time UI/pin defaults that should not consume
+  NVS or require a settings menu. Do not put Wi-Fi/MQTT/API credentials in this file.
+- **LCD/UI is informative, not safety-critical.** ControlTask publishes snapshots to UiTask through a
+  bounded/non-blocking channel or shared latest-value slot. UiTask may drop frames and must never
+  block sensor reads, IR sends, watchdog feeding, or fail-safe transitions.
+
+### LCD Dashboard
+Use the StickC Plus 1.1 ST7789 display as a compact live dashboard. Bring-up is manual
+(`mipidsi`/`embedded-graphics` style), with PMU/backlight handled in firmware; no Arduino/M5 library.
+The display is allowed to fail dark without affecting fan control.
+
+Default screen content:
+- **Top status strip:** mode (`AUTO`/`MANUAL`/`SAFE`), Wi-Fi/telemetry state if enabled, sensor age,
+  and fault badge.
+- **Main numbers:** temperature, relative humidity, computed `comfort_c`, target speed, and assumed
+  fan speed.
+- **Decision line:** short reason for the current target, such as `comfort 29.1 -> S3`, `dwell 42s`,
+  `manual S2`, `safe hold`, or `reassert S3`.
+- **Trend chart:** in-RAM sparkline for recent temp/RH/comfort changes and speed decisions. Start
+  with 60 samples at 1 sample/minute (about 1 hour); keep it RAM-only and never write chart samples to
+  NVS.
+- **Actuator/sensor footer:** last IR command age, last successful sensor read age, and current I²C
+  address (`0x44`/`0x45`).
+
+The chart is downsampled from control snapshots, not read directly from hardware. Keep drawing
+incremental or low-rate enough that display refresh cannot starve the control loop. Buttons remain
+control inputs first; avoid adding UI navigation that interferes with manual override/all-off.
+
+Display power is selected at build time:
+
+```toml
+# firmware/build-config.toml
+[ui.display]
+power_mode = "button_wake" # "always_on" or "button_wake"
+wake_seconds = 30
+wake_button = "button_a"
+wake_consumes_short_press = true
+```
+
+- `always_on`: initialize the ST7789/backlight at boot and keep the dashboard visible while powered.
+- `button_wake`: keep the backlight/display off by default. UiTask still maintains the latest values
+  and RAM trend buffer, but only draws while awake. Pressing the configured wake button turns the
+  display on for `wake_seconds`; each wake press extends the timer.
+- If `wake_consumes_short_press = true` and the display is asleep, a short Button A press wakes the
+  dashboard only and does not toggle Auto/Manual. Long-press all-off remains a safety/control action
+  and must not be masked by display wake behavior.
 
 ---
 
@@ -241,6 +295,9 @@ trivially unit-testable.
 - **Button B:** cycle manual speed `OFF→1→2→3→4→5→OFF`. Entering manual **pauses auto** and sends the
   IR command immediately.
 - **Button A:** toggle **Auto ↔ Manual**; long-press = **all-off**.
+- If display power mode is `button_wake` and the LCD is asleep, a short Button A press may be
+  consumed by UiTask to wake the dashboard only, per `firmware/build-config.toml`. Long-press all-off
+  is never consumed by display wake.
 - **Auto-revert:** manual override expires after `override_timeout` (default 2 h) and returns to Auto
   — so a forgotten override doesn't defeat the thermostat.
 - LCD always shows current **Mode** (AUTO/MANUAL/SAFE/OFF), target speed, live temp/RH, and computed
@@ -299,20 +356,23 @@ good, then a fixed low speed" over OFF and over running indefinitely on stale da
 1. **Toolchain:** install `espup` → `espup install`; `cargo install ldproxy espflash cargo-generate`;
    `source ~/export-esp.sh`.
 2. **Scaffold:** `cargo generate esp-rs/esp-idf-template` (chip `esp32`); add the `control-core`
-   crate; set MCU in `.cargo/config.toml`.
+   crate; set MCU in `.cargo/config.toml`; add `firmware/build.rs` + `firmware/build-config.toml`.
 3. **Blink/log:** flash a hello-world (`espflash`) to confirm board + toolchain.
-4. **Sensor:** bring up I²C + SHT30; print temperature + RH; add separate EMA filters.
+4. **Sensor:** bring up I²C on GPIO26/GPIO0 + SHT30; scan `0x44`/`0x45`; print temperature + RH;
+   add separate EMA filters.
 5. **IR capture:** with TSOP receiver (bench), capture Aris NEC codes; record in `codes/aris.toml`.
 6. **IR TX:** implement NEC encoder on RMT (GPIO9, 38 kHz); verify each speed physically toggles the
    fan. Add external IR booster if reach is weak.
 7. **Control core:** implement `control::step()` (temp/RH comfort bias + band table + hysteresis +
    dwell) and **write host unit tests** (`cargo test -p control-core`).
 8. **Integrate:** wire ControlTask + InputTask + UiTask; NVS config; watchdog; fail-safe.
-9. **Override/UI:** buttons, LCD status, mode revert.
-10. **Optional Wi-Fi:** if `cfg.toml` present → NetTask: Wi-Fi + SNTP + MQTT telemetry (and/or web
+9. **LCD dashboard:** bring up ST7789 + backlight, render live temp/RH/comfort/speed/mode, decision
+   reason, and in-RAM trend sparkline from non-blocking control snapshots.
+10. **Override/UI:** buttons, LCD status, mode revert.
+11. **Optional Wi-Fi:** if `cfg.toml` present → NetTask: Wi-Fi + SNTP + MQTT telemetry (and/or web
     chart). Confirm pulling the network does **not** disturb control.
-11. **Calibrate** (§9) and **soak-test** (§12).
-12. **Document** findings (codes, ranges, offsets) per AGENTS.md.
+12. **Calibrate** (§9) and **soak-test** (§12).
+13. **Document** findings (codes, ranges, offsets) per AGENTS.md.
 
 ---
 
@@ -400,7 +460,7 @@ fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
     let p = Peripherals::take()?;
     let cfg = config::load_or_default();           // NVS
-    let sensor = Sht3x::new(I2cDriver::new(p.i2c0, p.pins.gpio32, p.pins.gpio33, &cfg_i2c)?);
+    let sensor = Sht3x::new(I2cDriver::new(p.i2c0, p.pins.gpio26, p.pins.gpio0, &cfg_i2c)?);
     let mut ir = Ir::new(p.rmt.channel0, p.pins.gpio9)?;
     let mut ctrl = Controller::new(&cfg);
 
@@ -441,6 +501,10 @@ fn main() -> anyhow::Result<()> {
   range/angle (onboard vs booster); verify toggle-vs-absolute button behaviour.
 - **Sensor tests:** vs reference thermometer/hygrometer; unplug sensor or corrupt either temp/RH
   sample → confirm SAFE path and recovery.
+- **LCD/UI bench tests:** inject fake snapshots and verify temp/RH/comfort/speed/mode/fault rendering,
+  trend chart updates, display task frame drops are harmless, and control continues if LCD init or
+  drawing fails. Test both `always_on` and `button_wake`: wake timer expiry, timer extension on
+  repeated press, short wake press consumption, and long-press all-off still reaching control.
 - **Simulated temp/RH integration:** inject temperature and humidity ramps/steps (debug input) and
   watch the state machine step speeds with correct comfort bias, dwell, and hysteresis on a real
   timeline.
@@ -458,15 +522,18 @@ fn main() -> anyhow::Result<()> {
   **absolute** (1–5) and wake the fan from OFF. *If false, OFF is disabled and S1 is the floor (§8).*
 - Aris uses **NEC IR**; the captured raw frames match this unit (no assumption about complement layout).
 - The GY-SHT30-D board's SDA/SCL idle levels are verified at 3.3 V when powered from 3V3.
+- GPIO0/SCL is verified to idle high during reset, and the onboard microphone is unused while GPIO0
+  carries I²C.
 - A 5 V USB supply powers the StickC permanently at the install location.
 - The StickC/booster can achieve line-of-sight to the fan's IR receiver.
 
 **Risks & mitigations**
 | Risk | Mitigation |
 |---|---|
-| **5 V I²C damages the ESP32** (Grove red is 5 V; some SHT modules pull-up to VIN) | Power sensor from 3V3; pull-ups to 3.3 V only; reject 5 V-referenced modules (§4) |
+| **5 V I²C damages the ESP32** (some SHT modules pull up SDA/SCL to VIN) | Power sensor from 3V3; pull-ups to 3.3 V only; reject 5 V-referenced modules (§4) |
+| **GPIO0/SCL is held low at reset** | GPIO0 is a boot strap; verify SCL idles high. If boot/download mode issues appear, move SCL to GPIO33/Grove or another non-strapping I²C pin (§4) |
 | **Power is a toggle ⇒ re-assert flips fan ON/OFF** | Capture semantics first; never auto-resend toggles; disable OFF until a discrete code is verified (§8) |
-| Onboard IR too weak/narrow for ceiling reach | External driven IR LED (§4/§5); good aim/mounting |
+| Onboard IR too weak/narrow for ceiling reach | External driven IR LED (§4/§5); good aim/mounting. GPIO26 is unavailable while used as SDA, so move the sensor or use another verified output pin for the booster |
 | Open-loop IR desync (human uses remote) | Periodic *absolute* re-assert; assumed-state tracking |
 | **esp-idf-hal RMT API drifts between versions** | **Pin** `esp-idf-hal`; keep the IR snippet aligned to the pinned version |
 | Xtensa Rust toolchain churn/breakage | **Pin** crate + `espup` versions; lockfile; fallback to PlatformIO/IDF (logic ports unchanged) |

@@ -4,9 +4,10 @@ Guidance for AI agents working in this repo. Read `PLAN.md` for the full design.
 only the project-specific rules that aren't obvious from the code.
 
 ## What this project is
-Firmware that reads room temperature from an **SHT3x** sensor and drives an **Atomberg Aris** ceiling
-fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board: **M5StickC Plus 1.1**
-(ESP32-PICO-D4, Xtensa LX6). Control is **non-invasive** — never anything touching AC mains.
+Firmware that reads room temperature + relative humidity from an **SHT3x** sensor and drives an
+**Atomberg Aris** ceiling fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board:
+**M5StickC Plus 1.1** (ESP32-PICO-D4, Xtensa LX6). Control is **non-invasive** — never anything
+touching AC mains.
 
 ## Hard constraints
 - **No Arduino.** Do not add the Arduino framework, `Arduino.h`, or Arduino-only M5 libraries
@@ -36,11 +37,16 @@ fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board: **M5Stic
 ## Hardware assumptions (verify before relying)
 - Built-in IR LED = **GPIO9** (RMT TX, 38 kHz). **Board-specific:** G9 is in the ESP32 flash-pin
   range (6–11) and is only usable because M5 wired it on the PICO-D4 — keep flash mode **DIO**, don't
-  reuse this pin assumption on other ESP32 boards, and fall back to the **GPIO26** external IR LED if
-  G9 misbehaves at boot/flash.
-- Sensor I²C on Grove: **SDA=GPIO32, SCL=GPIO33**, SHT3x addr `0x44`/`0x45`. **⚠ The Grove red wire
-  is 5 V and ESP32 GPIOs are NOT 5 V-tolerant** — power the sensor from 3V3 and ensure I²C pull-ups
-  reference 3.3 V; never connect a module that pulls SDA/SCL up to a 5 V VIN.
+  reuse this pin assumption on other ESP32 boards. **GPIO26 is sensor SDA in the current build**, so
+  do not use it for an external IR booster unless the sensor is moved; choose another verified
+  output-capable exposed pin or move the sensor back to GPIO32/GPIO33 first.
+- Sensor I²C actual build wiring on the side header: **SDA=GPIO26, SCL=GPIO0**, SHT3x addr
+  `0x44`/`0x45`, with sensor `VIN` powered from **3V3**. ESP32 GPIOs are NOT 5 V-tolerant — ensure
+  I²C pull-ups reference 3.3 V; never connect a module that pulls SDA/SCL up to a 5 V VIN. GPIO0 is
+  an ESP32 boot-strapping pin and the StickC-Plus mic clock pin: SCL must idle high during reset, and
+  firmware must not enable/use the microphone while this wiring is installed. If boot or I²C is
+  unreliable, move the sensor back to Grove **SDA=GPIO32, SCL=GPIO33** or another verified 3.3 V I²C
+  pair.
 - Buttons: **A=GPIO37**, **B=GPIO39** (input-only). LCD ST7789, PMU AXP192 — bring up manually, treat
   as **non-critical** (control must work headless).
 - The M5StickC self-heats; the sensor must sit on a cable away from the body.
@@ -55,6 +61,12 @@ fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board: **M5Stic
 - Keep fan actuation rate-limited; never emit IR command storms.
 - **Don't persist every automatic speed change to NVS** (flash wear) — debounce writes; persist
   config/manual-mode and occasional snapshots only.
+- LCD/dashboard work must stay non-critical: UiTask consumes snapshots via non-blocking/shared state,
+  may drop frames, and must not block ControlTask, sensor reads, IR sends, or watchdog feeding.
+- Non-secret compile-time UI defaults live in `firmware/build-config.toml` and must be validated by
+  `firmware/build.rs`. It may configure display power mode (`always_on` vs `button_wake`) and wake
+  timing, but must never contain Wi-Fi/MQTT/API secrets. If `button_wake` consumes a short Button A
+  press while the LCD is asleep, long-press all-off must still reach control.
 
 ## Safety expectations
 - Implement and preserve the **SAFE** state: on sensor fault hold last-good, then fall back to
@@ -66,8 +78,8 @@ fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board: **M5Stic
 
 ## Test expectations
 - Logic changes require **host unit tests** in `control-core` (`cargo test -p control-core`):
-  band→speed mapping, hysteresis (no boundary oscillation), min-dwell, override timeout, fault→SAFE.
-  Hardware is not required to test the brain.
+  comfort band→speed mapping, humidity bias, hysteresis (no boundary oscillation), min-dwell,
+  override timeout, fault→SAFE. Hardware is not required to test the brain.
 - Don't merge control-logic changes without a green `control-core` test run. Bench-verify IR changes
   against the real fan.
 
@@ -76,7 +88,7 @@ fan's speed by **emulating its IR remote** (NEC, 38 kHz). Target board: **M5Stic
   complement layout), plus the actuator semantics (toggle vs discrete OFF, absolute speed,
   wake-from-off), the capture tool used, and the exact fan model/revision. One file per fan model
   (`codes/<model>.toml`).
-- Record empirically-tuned values (hysteresis, dwell, EMA α, temp offset, IR range/angle, booster
-  needed?) in `PLAN.md` §9/§13 or a `docs/measurements.md` — never leave them only in code.
+- Record empirically-tuned values (hysteresis, dwell, EMA α, temp/RH offsets, IR range/angle,
+  booster needed?) in `PLAN.md` §9/§13 or a `docs/measurements.md` — never leave them only in code.
 - If you discover the fan deviates from the assumptions here (different protocol, relative vs absolute
   speed, extra buttons), update this file **and** `PLAN.md` in the same change.
